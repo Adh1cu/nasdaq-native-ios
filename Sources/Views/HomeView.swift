@@ -177,7 +177,7 @@ struct HomeView: View {
                 Text("\(String(ndx.date.suffix(5))) · \(Fmt.num(ndx.close)) · 200日线 \(Fmt.num(ndx.ma200))")
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
-                Text(String(format: "%+.2f%%", ndx.deviationPct))
+                Text(String(format: "%+0.2f%%", ndx.deviationPct))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(pal.trend(ndx.deviationPct)).monospacedDigit()
             }
@@ -262,12 +262,12 @@ struct FearGreedGauge: View {
     var body: some View {
         Canvas { ctx, size in
             var cols: [Color] = dark
-                ? [Color(red: .50, green: .72, blue: .59), Color(red: .66, green: .78, blue: .61),
-                   Color(red: .85, green: .79, blue: .56), Color(red: .85, green: .68, blue: .49),
-                   Color(red: .85, green: .56, blue: .53)]
-                : [Color(red: .14, green: .54, blue: .24), Color(red: .48, green: .78, blue: .31),
-                   Color(red: 1, green: .80, blue: 0), Color(red: 1, green: .58, blue: 0),
-                   Color(red: 1, green: .23, blue: .19)]
+                ? [Color(red: 0.50, green: 0.72, blue: 0.59), Color(red: 0.66, green: 0.78, blue: 0.61),
+                   Color(red: 0.85, green: 0.79, blue: 0.56), Color(red: 0.85, green: 0.68, blue: 0.49),
+                   Color(red: 0.85, green: 0.56, blue: 0.53)]
+                : [Color(red: 0.14, green: 0.54, blue: 0.24), Color(red: 0.48, green: 0.78, blue: 0.31),
+                   Color(red: 1, green: 0.80, blue: 0), Color(red: 1, green: 0.58, blue: 0),
+                   Color(red: 1, green: 0.23, blue: 0.19)]
             if intl { cols.reverse() }
             let segs: [(Double, Double)] = [(0, 25), (25, 45), (45, 55), (55, 75), (75, 100)]
             let cx = size.width / 2, cy = size.height - 6
