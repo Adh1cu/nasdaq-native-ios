@@ -30,6 +30,24 @@ for sym in ["VNRecognizeTextRequest","AVAssetImageGenerator","OCRParser","matchF
             "themePreset","themeAccentHex","themeTexture","ParticleSphere","已暂停的计划也要截"]:
     chk(sym in src, f"第二阶段缺 {sym}")
 chk("待实现" not in src, "仍有待实现占位")
+# 第三阶段：限额推送 + 小组件 + 灵动岛
+for pth in ["App.entitlements","Widget.entitlements","WidgetInfo.plist",
+            "WidgetSources/NasdaqWidgets.swift","Sources/Shared/SharedModels.swift",
+            "Sources/Services/LimitAlert.swift","Sources/Services/ImportGuide.swift"]:
+    chk((root/pth).exists(), f"缺 {pth}")
+chk(info.get("BGTaskSchedulerPermittedIdentifiers")==["com.adh1cu.nasdaq-dca.limit-refresh"],
+    "Info.plist 后台任务标识不对")
+chk(info.get("NSSupportsLiveActivities") is True, "Info.plist 缺灵动岛声明")
+chk("fetch" in info.get("UIBackgroundModes",[]), "Info.plist 缺后台 fetch")
+widget_src = (root/"WidgetSources/NasdaqWidgets.swift").read_text()
+for sym in ["WidgetBundle","ActivityConfiguration","StaticConfiguration","accessoryRectangular"]:
+    chk(sym in widget_src, f"小组件缺 {sym}")
+for sym in ["BGAppRefreshTaskRequest","UNUserNotificationCenter","checkLimitChanges",
+            "limitAlertsEnabled","importGuideEnabled","Activity.request",
+            "reloadAllTimelines","backgroundTask(.appRefresh"]:
+    chk(sym in src, f"第三阶段缺 {sym}")
+proj = (root/"project.yml").read_text()
+chk("NasdaqDCAWidgets" in proj and "app-extension" in proj, "project.yml 缺小组件 target")
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
 print("preflight ok")
