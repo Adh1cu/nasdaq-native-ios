@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+import json, pathlib, plistlib, sys
+root = pathlib.Path(__file__).resolve().parent.parent
+errs = []
+def chk(cond, msg):
+    if not cond: errs.append(msg)
+for p in ["project.yml","Info.plist","Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+          "Resources/limits.json","Sources/App/NasdaqDCAApp.swift"]:
+    chk((root/p).exists(), f"缺 {p}")
+info = plistlib.loads((root/"Info.plist").read_bytes())
+chk(info.get("MinimumOSVersion")=="17.0", "MinimumOSVersion 非 17.0")
+chk("NSAppTransportSecurity" not in info, "原生版不应有 ATS 本机放行")
+icon = json.loads((root/"Assets.xcassets/AppIcon.appiconset/Contents.json").read_text())
+chk(any(i.get("idiom")=="universal" for i in icon["images"]), "图标非单尺寸 universal")
+limits = json.loads((root/"Resources/limits.json").read_text())
+chk(len(limits.get("funds",{}))>=30, "limits.json funds 不足")
+src = "".join(p.read_text() for p in root.glob("Sources/**/*.swift"))
+chk("import WebKit" not in src, "原生版混入 WebKit")
+chk("@main" in src, "缺 @main")
+for sym in ["SectorMark","FearGreedGauge","backupFunds","importBackup","recordSnapshot",
+            "alipayCap","红涨绿跌","已暂停的计划也要截"]:
+    chk(sym in src, f"缺关键实现 {sym}")
+chk(src.count('code: "')>=33, "基金池不足 33 只")
+chk("127.0.0.1" not in src and "URLRequest" not in src, "原生版混入套壳残留")
+if errs:
+    print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
+print("preflight ok")
