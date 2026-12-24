@@ -12,10 +12,11 @@ struct RootView: View {
         let theme = ThemeColors.resolve(user: store.user, systemDark: scheme == .dark)
         // 原生 TabView：iOS 26+ 系统自动液态玻璃 Tab Bar；旧系统为标准毛玻璃。
         TabView {
+            // 底栏图标照搬网页版 tabbar SVG：房子 / 四根柱 / 钞票（圆角矩形+圆心）/ 上升折线箭头
             HomeView().tabItem { Label("主页", systemImage: "house") }
-            HoldingsView().tabItem { Label("持仓", systemImage: "chart.pie") }
-            InvestView().tabItem { Label("投入", systemImage: "calendar.badge.clock") }
-            MarketView().tabItem { Label("市场", systemImage: "newspaper") }
+            HoldingsView().tabItem { Label("持仓", systemImage: "chart.bar") }
+            InvestView().tabItem { Label("投入", systemImage: "banknote") }
+            MarketView().tabItem { Label("市场", systemImage: "chart.line.uptrend.xyaxis") }
         }
         .tint(theme.accent)
         .environment(\.theme, theme)

@@ -17,6 +17,8 @@ struct SettingsView: View {
     @State private var clearStage = 0
     @State private var exportURL: URL?
     @State private var notifDenied = false
+    @State private var testNote: String?
+    @State private var testNoteIsError = false
 
     private let presets: [PresetOption] = [
         PresetOption(id: "system", name: "系统"),
@@ -61,6 +63,29 @@ struct SettingsView: View {
                              : "持仓基金限额变了发通知，后台在数据更新后查（系统调度，可能延迟）。")
                             .font(.caption)
                             .foregroundStyle(notifDenied ? theme.red : theme.muted)
+                            .listRowBackground(theme.card)
+                    }
+                    Button {
+                        Task {
+                            if await LimitAlert.scheduleTestNotification() {
+                                testNote = "已排好，3 秒后推送。现在退出、划掉后台试试。"
+                                testNoteIsError = false
+                                notifDenied = false
+                            } else {
+                                testNote = "系统通知没开，去 iPhone 设置里给纳指管家打开通知再试。"
+                                testNoteIsError = true
+                                notifDenied = true
+                            }
+                        }
+                    } label: {
+                        Label("发送测试通知", systemImage: "bell.badge")
+                            .foregroundStyle(theme.text)
+                    }
+                    .listRowBackground(theme.card)
+                    if let testNote {
+                        Text(testNote)
+                            .font(.caption)
+                            .foregroundStyle(testNoteIsError ? theme.red : theme.muted)
                             .listRowBackground(theme.card)
                     }
                     Toggle("灵动岛导入引导", isOn: Binding(
