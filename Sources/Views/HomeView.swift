@@ -3,13 +3,13 @@ import Charts
 
 struct HomeView: View {
     @EnvironmentObject var store: AppStore
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.theme) private var theme
     @State private var showSettings = false
     @State private var showImport = false
     @State private var pendingText = ""
 
     var body: some View {
-        let pal = palette(store, scheme)
+        let pal = palette(store, theme)
         NavigationStack {
             PageScroll {
                 totalCard(pal)
@@ -20,7 +20,7 @@ struct HomeView: View {
                             Button { showImport = true } label: {
                                 Label("截图导入", systemImage: "photo.on.rectangle")
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(AccentButtonStyle(theme: theme))
                         }
                     }
                 } else {
@@ -30,10 +30,10 @@ struct HomeView: View {
                 if let fg = store.limits?.fearGreed { fearGreedCard(fg, pal) }
                 if let updated = store.limits?.updatedAt {
                     Text("限额数据更新 \(updated.replacingOccurrences(of: "T", with: " ").prefix(16)) · 以基金公司公告与支付宝显示为准")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(theme.muted)
                 }
                 if let err = store.loadError {
-                    Text(err).font(.caption).foregroundStyle(.red)
+                    Text(err).font(.caption).foregroundStyle(theme.red)
                 }
             }
             .navigationTitle("主页")
@@ -55,21 +55,21 @@ struct HomeView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 6) {
                 Text(Fmt.money(store.totalAmount))
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
+                    .font(theme.displayFont(size: 46))
                     .monospacedDigit()
                 HStack(spacing: 16) {
                     Text(Fmt.smoney(store.totalProfit))
                         .font(.headline).monospacedDigit()
                         .foregroundStyle(pal.trend(store.totalProfit))
                     if let note = store.navNote {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
+                        Text(note).font(.caption).foregroundStyle(theme.muted)
                     }
                 }
-                Divider().padding(.vertical, 4)
+                ThemeDivider().padding(.vertical, 4)
                 HStack {
-                    Text("买入待确认").foregroundStyle(.secondary)
+                    Text("买入待确认").foregroundStyle(theme.muted)
                     Spacer()
-                    Text("¥").foregroundStyle(.secondary)
+                    Text("¥").foregroundStyle(theme.muted)
                     TextField("0.00", text: $pendingText)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
@@ -96,21 +96,21 @@ struct HomeView: View {
                 if !store.missingPlan.isEmpty {
                     Label("\(store.missingPlan.count) 只计划没截全。补截计划页，已暂停的计划也要截。",
                           systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.amberText)
                 } else {
                     let actual = store.actualPerDay
                     let days = actual > 0 ? store.user.pending / actual : 0
                     let whole = actual > 0 && abs(days - days.rounded()) < 0.01 && days >= 1
                     if whole {
                         Label("对账相符", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(theme.green)
                     } else {
                         let off = actual > 0
                             ? abs(store.user.pending - max(1, days.rounded()) * actual)
                             : store.user.pending
                         Label("对不上 \(Fmt.money(off))。重新截：①支付宝「基金」首页顶部（总金额+待确认）②「基金 → 持有」持仓列表，两张同一时间截。",
                               systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(theme.red)
                     }
                 }
             }
@@ -149,7 +149,7 @@ struct HomeView: View {
             let diff = (pts.last?.total ?? 0) - (pts.first?.total ?? 0)
             HStack {
                 Text("\(String(pts.last!.d.suffix(5))) · \(Fmt.money(pts.last!.total))")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
                 Spacer()
                 Text(Fmt.smoney(diff)).font(.subheadline.weight(.semibold))
                     .foregroundStyle(pal.trend(diff)).monospacedDigit()
@@ -175,7 +175,7 @@ struct HomeView: View {
             let diff = (pts.last?.close ?? 0) - (pts.first?.close ?? 0)
             HStack {
                 Text("\(String(ndx.date.suffix(5))) · \(Fmt.num(ndx.close)) · 200日线 \(Fmt.num(ndx.ma200))")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
                 Spacer()
                 Text(String(format: "%+0.2f%%", ndx.deviationPct))
                     .font(.subheadline.weight(.semibold))
@@ -190,7 +190,7 @@ struct HomeView: View {
                 ForEach(pts) { p in
                     LineMark(x: .value("日期", p.date), y: .value("200日均线", p.ma200 ?? 0),
                              series: .value("线", "ma"))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(theme.amber)
                         .lineStyle(StrokeStyle(lineWidth: 1.6, dash: [5, 4]))
                 }
             }
@@ -199,7 +199,7 @@ struct HomeView: View {
             .frame(height: 150)
             HStack(spacing: 14) {
                 legendDot(pal.trend(diff), "纳指100")
-                legendDot(.orange, "200日均线")
+                legendDot(theme.amber, "200日均线")
             }
             if ndx.crossed == "up" {
                 Text("纳指100 刺破200日均线（\(String(ndx.date.suffix(5)))）· 收盘 \(Fmt.num(ndx.close))，均线 \(Fmt.num(ndx.ma200))。按你的策略，可考虑加仓。")
@@ -216,29 +216,29 @@ struct HomeView: View {
     private func legendDot(_ color: Color, _ label: String) -> some View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 8, height: 8)
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(theme.muted)
         }
     }
 
     private func chartEmpty(_ text: String) -> some View {
-        Text(text).font(.subheadline).foregroundStyle(.secondary)
+        Text(text).font(.subheadline).foregroundStyle(theme.muted)
             .frame(maxWidth: .infinity, minHeight: 110)
     }
 
     private func fearGreedCard(_ fg: FearGreed, _ pal: Palette) -> some View {
         GlassCard {
             HStack(spacing: 18) {
-                FearGreedGauge(score: fg.score, intl: store.user.upDownIntl, dark: scheme == .dark)
+                FearGreedGauge(score: fg.score, intl: store.user.upDownIntl, dark: theme.isDark, ink: theme.text)
                     .frame(width: 130, height: 78)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("恐贪指数").font(.headline)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(Int(fg.score.rounded()))")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
+                            .font(theme.displayFont(size: 30))
                             .monospacedDigit()
-                        Text(fg.label).foregroundStyle(.secondary)
+                        Text(fg.label).foregroundStyle(theme.muted)
                     }
-                    Text(fgSub(fg)).font(.caption).foregroundStyle(.secondary)
+                    Text(fgSub(fg)).font(.caption).foregroundStyle(theme.muted)
                 }
                 Spacer()
             }
@@ -259,6 +259,7 @@ struct FearGreedGauge: View {
     var score: Double
     var intl: Bool
     var dark: Bool
+    var ink: Color
     var body: some View {
         Canvas { ctx, size in
             var cols: [Color] = dark
@@ -286,10 +287,10 @@ struct FearGreedGauge: View {
             let tip = CGPoint(x: cx + (r - 16) * cos(ang), y: cy - (r - 16) * sin(ang))
             var needle = Path()
             needle.move(to: CGPoint(x: cx, y: cy)); needle.addLine(to: tip)
-            ctx.stroke(needle, with: .color(.primary),
+            ctx.stroke(needle, with: .color(ink),
                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
             ctx.fill(Path(ellipseIn: CGRect(x: cx - 4.5, y: cy - 4.5, width: 9, height: 9)),
-                     with: .color(.primary))
+                     with: .color(ink))
         }
     }
 }

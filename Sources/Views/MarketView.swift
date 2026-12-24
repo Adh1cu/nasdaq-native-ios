@@ -3,6 +3,7 @@ import SwiftUI
 /// 市场：顶部「限额 | 新闻」分段（限额在左默认），左右滑只切这两个面板。
 struct MarketView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.theme) private var theme
     @State private var panel = 0   // 0=限额 1=新闻
     @State private var feesExpanded = false
 
@@ -39,15 +40,15 @@ struct MarketView: View {
                                     statusTag(f)
                                 }
                                 Text("年费率 \(String(format: "%.2f", f.annualFee))%")
-                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                    .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
                             }
                             Spacer()
                             Text(f.limit.map { "¥\(Fmt.daily($0).dropFirst())/日" } ?? "—")
                                 .font(.headline).monospacedDigit()
-                                .foregroundStyle(f.status == "open" ? Color.primary : Color.secondary)
+                                .foregroundStyle(f.status == "open" ? theme.text : theme.muted)
                         }
                         .padding(.vertical, 7)
-                        if i < store.backupFunds.count - 1 { Divider() }
+                        if i < store.backupFunds.count - 1 { ThemeDivider() }
                     }
                 }
             }
@@ -58,29 +59,29 @@ struct MarketView: View {
                             HStack(spacing: 8) {
                                 Text(f.name)
                                 if store.user.holdings.contains(where: { $0.code == f.code }) {
-                                    Tag(text: "持仓", color: .blue)
+                                    Tag(text: "持仓", color: theme.accent)
                                 }
                                 Spacer()
                                 Text(feeBreakdown(f)).font(.caption)
-                                    .foregroundStyle(.secondary).monospacedDigit()
+                                    .foregroundStyle(theme.muted).monospacedDigit()
                                 Text("\(String(format: "%.2f", f.annualFee))%")
                                     .font(.subheadline.weight(.semibold)).monospacedDigit()
                                     .frame(width: 58, alignment: .trailing)
                                 Text(f.buy > 0 ? "\(String(format: "%.2f", f.buy))%" : "0")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(theme.muted)
                                     .monospacedDigit().frame(width: 44, alignment: .trailing)
                             }
                             .padding(.vertical, 5)
                             .opacity(f.status == "open" ? 1 : 0.55)
                         }
                         Text("费率构成：管理+托管+销售服务；申购费为 1 折后（C 类 0），以支付宝显示为准。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(theme.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 6)
                     }
                     .padding(.top, 8)
                 } label: {
-                    Text("费率对比").font(.headline).foregroundStyle(.primary)
+                    Text("费率对比").font(.headline).foregroundStyle(theme.text)
                 }
             }
         }
@@ -97,11 +98,11 @@ struct MarketView: View {
         if f.status == "open" {
             EmptyView()
         } else if let cap = f.alipayCap {
-            Tag(text: "支付宝限 ¥\(Fmt.daily(cap).dropFirst())/日", color: .orange)
+            Tag(text: "支付宝限 ¥\(Fmt.daily(cap).dropFirst())/日", color: theme.amberText)
         } else if f.status == "failed" {
-            Tag(text: "扣款失败", color: .red)
+            Tag(text: "扣款失败", color: theme.red)
         } else {
-            Tag(text: "暂停申购", color: .red)
+            Tag(text: "暂停申购", color: theme.red)
         }
     }
 
@@ -111,21 +112,21 @@ struct MarketView: View {
         }.prefix(5)
         return Group {
             if news.isEmpty {
-                GlassCard { Text("暂无新闻").foregroundStyle(.secondary) }
+                GlassCard { Text("暂无新闻").foregroundStyle(theme.muted) }
             } else {
                 GlassCard {
                     VStack(spacing: 4) {
                         ForEach(Array(news.enumerated()), id: \.element.url) { i, n in
                             Link(destination: URL(string: n.url)!) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(n.title).foregroundStyle(.primary)
+                                    Text(n.title).foregroundStyle(theme.text)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     Text(newsMeta(n)).font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(theme.muted)
                                 }
                                 .padding(.vertical, 8)
                             }
-                            if i < news.count - 1 { Divider() }
+                            if i < news.count - 1 { ThemeDivider() }
                         }
                     }
                 }

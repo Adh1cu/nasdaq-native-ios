@@ -1,50 +1,107 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct PresetOption: Identifiable {
+    let id: String
+    let name: String
+}
+
 /// 设置：全部交互只在这里（校准/管理/备份/清空），主界面只查看。
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var showImporter = false
     @State private var pendingImport: Data?
     @State private var importFailed = false
     @State private var clearStage = 0
     @State private var exportURL: URL?
 
+    private let presets: [PresetOption] = [
+        PresetOption(id: "system", name: "系统"),
+        PresetOption(id: "a", name: "高级黑"),
+        PresetOption(id: "b", name: "暖米白"),
+        PresetOption(id: "c", name: "冷灰蓝"),
+    ]
+
     var body: some View {
+        // 设置页是 sheet，自己解析并注入主题，保证选主题时本页立刻跟着变
+        let theme = ThemeColors.resolve(user: store.user, systemDark: scheme == .dark)
         NavigationStack {
             List {
                 Section {
                     NavigationLink("截图校准") { ImportView(mode: .calibrate) }
+                        .listRowBackground(theme.card)
                     NavigationLink("重新导入") { ImportView(mode: .full) }
+                        .listRowBackground(theme.card)
                     NavigationLink("管理持仓") { ManageHoldingsView() }
+                        .listRowBackground(theme.card)
                 }
                 Section("主题") {
-                    Picker("涨跌颜色", selection: Binding(
-                        get: { store.user.upDownIntl },
-                        set: { store.user.upDownIntl = $0; store.saveUser() })) {
-                        Text("红涨绿跌").tag(false)
-                        Text("绿涨红跌").tag(true)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                        GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        ForEach(presets) { p in presetButton(p, theme) }
                     }
-                    Text("预设 / 强调色 / 背景纹理（待实现）")
-                        .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
+                    .listRowBackground(theme.card)
+                    accentRow(theme)
+                        .listRowBackground(theme.card)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("底色纹理")
+                        Picker("底色纹理", selection: Binding(
+                            get: { store.user.themeTexture },
+                            set: { store.user.themeTexture = $0; store.saveUser() })) {
+                            Text("纯色").tag("")
+                            Text("雾面渐变").tag("mist")
+                            Text("哑光").tag("matte")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(theme.card)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("涨跌颜色")
+                        Picker("涨跌颜色", selection: Binding(
+                            get: { store.user.upDownIntl },
+                            set: { store.user.upDownIntl = $0; store.saveUser() })) {
+                            Text("红涨绿跌").tag(false)
+                            Text("绿涨红跌").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(theme.card)
+                    Text("点预设会清掉自选强调色和底色纹理；涨跌颜色不受影响。")
+                        .font(.caption).foregroundStyle(theme.muted)
+                        .listRowBackground(theme.card)
                 }
                 Section {
                     if let exportURL {
                         ShareLink(item: exportURL) {
                             Label("导出备份", systemImage: "square.and.arrow.up")
+                                .foregroundStyle(theme.text)
                         }
+                        .listRowBackground(theme.card)
                     }
                     Button { showImporter = true } label: {
                         Label("恢复备份", systemImage: "square.and.arrow.down")
+                            .foregroundStyle(theme.text)
                     }
+                    .listRowBackground(theme.card)
                 }
                 Section {
                     Button(role: .destructive) { clearStage = 1 } label: {
-                        Text("清空数据")
+                        Text("清空数据").foregroundStyle(theme.red)
                     }
+                    .listRowBackground(theme.card)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background { ThemeBackground(theme: theme) }
+            .foregroundStyle(theme.text)
             .navigationTitle("设置")
             .toolbar { Button("完成") { dismiss() } }
             .onAppear { prepareExport() }
@@ -97,6 +154,100 @@ struct SettingsView: View {
                 Text("没导出的备份找不回来。")
             }
         }
+        .tint(theme.accent)
+        .environment(\.theme, theme)
+        .preferredColorScheme(forcedScheme)
+    }
+
+    private var forcedScheme: ColorScheme? {
+        switch store.user.themePreset {
+        case "a": return .dark
+        case "b", "c": return .light
+        default: return nil
+        }
+    }
+
+    /// 预设色块（对齐网页版 theme-opt：色圆 + 名 + 勾，选中 accent 描边 + accent-bg 底）。
+    /// 点预设清自定义强调色与纹理，涨跌颜色不清。
+    private func presetButton(_ p: PresetOption, _ theme: ThemeColors) -> some View {
+        let on = store.user.themePreset == p.id
+        let sw = ThemeColors.presetSwatch(p.id)
+        return Button {
+            store.user.themePreset = p.id
+            store.user.themeAccentHex = nil
+            store.user.themeTexture = ""
+            store.saveUser()
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    if p.id == "system" {
+                        Circle().fill(LinearGradient(
+                            stops: [Gradient.Stop(color: Color(rgb: 0xF2F2F7), location: 0),
+                                    Gradient.Stop(color: Color(rgb: 0xF2F2F7), location: 0.5),
+                                    Gradient.Stop(color: Color(rgb: 0x1C1C1E), location: 0.5),
+                                    Gradient.Stop(color: Color(rgb: 0x1C1C1E), location: 1)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                    } else {
+                        Circle().fill(sw.bg)
+                        Circle().strokeBorder(sw.accent, lineWidth: 3).padding(4)
+                    }
+                }
+                .frame(width: 26, height: 26)
+                .overlay(Circle().strokeBorder(theme.glassBorder, lineWidth: 0.5))
+                Text(p.name).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.text)
+                Spacer()
+                if on {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(theme.accent)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .background(on ? theme.accentBg : theme.glass2,
+                        in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(on ? theme.accent : Color.clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 强调色：7 色板圆点 + ColorPicker 自选（对齐网页版 accent-swatches）
+    private func accentRow(_ theme: ThemeColors) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("强调色")
+            HStack(spacing: 8) {
+                ForEach(ThemeColors.accentPalette, id: \.self) { hex in
+                    Button {
+                        store.user.themeAccentHex = hex
+                        store.saveUser()
+                    } label: {
+                        Circle().fill(Color(hexString: hex) ?? theme.accent)
+                            .frame(width: 28, height: 28)
+                            .overlay {
+                                if store.user.themeAccentHex == hex {
+                                    Circle().strokeBorder(theme.text, lineWidth: 2)
+                                        .frame(width: 36, height: 36)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("强调色 \(hex)")
+                }
+                ColorPicker("自选颜色", selection: Binding(
+                    get: { Color(hexString: store.user.themeAccentHex ?? "") ?? theme.accent },
+                    set: { picked in
+                        if let hex = picked.hexString, hex != store.user.themeAccentHex {
+                            store.user.themeAccentHex = hex
+                            store.saveUser()
+                        }
+                    }), supportsOpacity: false)
+                .labelsHidden()
+                .frame(width: 32, height: 32)
+                Text("自选").font(.caption).foregroundStyle(theme.muted)
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func prepareExport() {
@@ -113,6 +264,7 @@ struct SettingsView: View {
 /// 管理持仓：二级页，左滑移出 + 二次确认
 struct ManageHoldingsView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.theme) private var theme
     @State private var removing: Holding?
 
     var body: some View {
@@ -123,8 +275,9 @@ struct ManageHoldingsView: View {
                         Text(store.fund(h.code).name)
                         Spacer()
                         Text(Fmt.money(store.estAmount(h)))
-                            .foregroundStyle(.secondary).monospacedDigit()
+                            .foregroundStyle(theme.muted).monospacedDigit()
                     }
+                    .listRowBackground(theme.card)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) { removing = h } label: {
                             Label("移出", systemImage: "trash")
@@ -135,6 +288,9 @@ struct ManageHoldingsView: View {
                 Text("左滑移出")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background { ThemeBackground(theme: theme) }
+        .foregroundStyle(theme.text)
         .navigationTitle("管理持仓")
         .confirmationDialog("移出这只？", isPresented: Binding(
             get: { removing != nil },

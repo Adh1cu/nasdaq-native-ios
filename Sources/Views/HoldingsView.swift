@@ -3,10 +3,10 @@ import Charts
 
 struct HoldingsView: View {
     @EnvironmentObject var store: AppStore
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        let pal = palette(store, scheme)
+        let pal = palette(store, theme)
         let rows = store.user.holdings
             .map { (h: $0, amount: store.estAmount($0), profit: store.estProfit($0)) }
             .sorted { $0.amount > $1.amount }
@@ -16,20 +16,20 @@ struct HoldingsView: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(rows.isEmpty ? "—" : Fmt.money(store.totalAmount))
-                            .font(.system(size: 36, weight: .bold, design: .rounded))
+                            .font(theme.displayFont(size: 40))
                             .monospacedDigit()
                         HStack(spacing: 14) {
                             Text(rows.isEmpty ? "—" : Fmt.smoney(store.totalProfit))
                                 .font(.headline).monospacedDigit()
                                 .foregroundStyle(pal.trend(store.totalProfit))
                             if !rows.isEmpty {
-                                Text("\(rows.count) 只").foregroundStyle(.secondary)
+                                Text("\(rows.count) 只").foregroundStyle(theme.muted)
                             }
                         }
                     }
                 }
                 if rows.isEmpty {
-                    GlassCard { Text("暂无持仓").foregroundStyle(.secondary) }
+                    GlassCard { Text("暂无持仓").foregroundStyle(theme.muted) }
                 } else {
                     GlassCard {
                         VStack(spacing: 4) {
@@ -47,7 +47,7 @@ struct HoldingsView: View {
                                     }
                                 }
                                 .padding(.vertical, 8)
-                                if i < rows.count - 1 { Divider() }
+                                if i < rows.count - 1 { ThemeDivider() }
                             }
                         }
                     }
@@ -76,7 +76,7 @@ struct HoldingsView: View {
                                                 .frame(width: 8, height: 8)
                                             Text(store.fund(r.h.code).name).font(.caption)
                                             Text(String(format: "%.1f%%", r.amount / store.totalAmount * 100))
-                                                .font(.caption).foregroundStyle(.secondary)
+                                                .font(.caption).foregroundStyle(theme.muted)
                                                 .monospacedDigit()
                                         }
                                     }

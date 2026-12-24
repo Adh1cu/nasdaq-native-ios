@@ -3,6 +3,7 @@ import SwiftUI
 /// 今日投入：只查看，零按钮。实际扣款为主，计划弱化对照。
 struct InvestView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let rows = store.user.holdings.sorted { a, b in
@@ -15,27 +16,27 @@ struct InvestView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
                             Text(Fmt.daily(store.actualPerDay))
-                                .font(.system(size: 36, weight: .bold, design: .rounded))
+                                .font(theme.displayFont(size: 42))
                                 .monospacedDigit()
-                            Text("/日").foregroundStyle(.secondary)
+                            Text("/日").foregroundStyle(theme.muted)
                         }
                         Text("计划 \(Fmt.daily(store.plannedPerDay))/日")
-                            .foregroundStyle(.secondary).monospacedDigit()
+                            .foregroundStyle(theme.muted).monospacedDigit()
                     }
                 }
                 if rows.isEmpty {
-                    GlassCard { Text("暂无投入数据。").foregroundStyle(.secondary) }
+                    GlassCard { Text("暂无投入数据。").foregroundStyle(theme.muted) }
                 } else {
                     GlassCard {
                         VStack(spacing: 4) {
                             ForEach(Array(rows.enumerated()), id: \.element.code) { i, h in
                                 row(h)
-                                if i < rows.count - 1 { Divider() }
+                                if i < rows.count - 1 { ThemeDivider() }
                             }
                         }
                     }
                     Text(conclusion)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(theme.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -63,32 +64,32 @@ struct InvestView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(f.name)
                 if over {
-                    Tag(text: "限 \(Fmt.daily(f.cap!))/日 · 投不满，实际到账 \(Fmt.daily(today))", color: .red)
+                    Tag(text: "限 \(Fmt.daily(f.cap!))/日 · 投不满，实际到账 \(Fmt.daily(today))", color: theme.red)
                 } else if f.status == "failed" {
-                    Tag(text: "扣款失败 · 实际到账 ¥0", color: .red)
+                    Tag(text: "扣款失败 · 实际到账 ¥0", color: theme.red)
                 } else if blocked {
-                    Tag(text: "暂停申购 · 实际到账 ¥0", color: .red)
+                    Tag(text: "暂停申购 · 实际到账 ¥0", color: theme.red)
                 } else if f.status != "open", let cap = f.cap {
-                    Tag(text: "支付宝限 \(Fmt.daily(cap))/日 · 实际到账 \(Fmt.daily(today))", color: .orange)
+                    Tag(text: "支付宝限 \(Fmt.daily(cap))/日 · 实际到账 \(Fmt.daily(today))", color: theme.amberText)
                 }
                 if !h.note.isEmpty {
-                    Text(h.note).font(.caption.weight(.semibold)).foregroundStyle(.red)
+                    Text(h.note).font(.caption.weight(.semibold)).foregroundStyle(theme.red)
                 }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 if planMissing {
-                    Text("没截到").foregroundStyle(.orange)
+                    Text("没截到").foregroundStyle(theme.amberText)
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 1) {
                         Text(Fmt.daily(today)).font(.headline).monospacedDigit()
-                            .foregroundStyle(today == 0 && h.plan > 0 ? Color.secondary : Color.primary)
-                        Text("/日").font(.caption).foregroundStyle(.secondary)
+                            .foregroundStyle(today == 0 && h.plan > 0 ? theme.muted : theme.text)
+                        Text("/日").font(.caption).foregroundStyle(theme.muted)
                     }
                 }
                 if planMissing || today != h.plan {
                     Text(planMissing ? "计划 没截到" : "计划 \(Fmt.daily(h.plan))/日")
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
                 }
             }
         }
