@@ -41,5 +41,5 @@ struct ImportGuideAttributes: ActivityAttributes {
         var instruction: String  // 如「支付宝 基金→持有，从上滑到底，别截断」
         var progress: Double     // 0...1
     }
-    var modeName: String         // 导入 / 截图校准
+    var modeName: String         // 导入数据 / 校准持仓
 }
