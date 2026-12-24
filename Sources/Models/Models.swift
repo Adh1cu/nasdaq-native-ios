@@ -59,12 +59,34 @@ struct FearGreed: Codable {
     var score: Double; var rating: String; var label: String
     var timestamp: String?
     var previousClose: Double?; var previous1Week: Double?; var previous1Month: Double?
+    var previous1Year: Double?
+    var history: [FGPoint]?          // 近一年日线 [日期, 分数]，旧数据没有
+    var components: [FGComponent]?   // 7 个分项，旧数据没有
     var source: String?
+    struct FGPoint: Codable, Identifiable {
+        var id: String { date }
+        var date: String; var score: Double
+        init(from decoder: Decoder) throws {
+            var c = try decoder.unkeyedContainer()
+            date = try c.decode(String.self)
+            score = try c.decode(Double.self)
+        }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.unkeyedContainer()
+            try c.encode(date); try c.encode(score)
+        }
+    }
+    struct FGComponent: Codable, Identifiable {
+        var id: String { key }
+        var key: String; var name: String
+        var score: Double; var rating: String; var label: String
+    }
     enum CodingKeys: String, CodingKey {
-        case score, rating, label, timestamp, source
+        case score, rating, label, timestamp, history, components, source
         case previousClose = "previous_close"
         case previous1Week = "previous_1_week"
         case previous1Month = "previous_1_month"
+        case previous1Year = "previous_1_year"
     }
 }
 
