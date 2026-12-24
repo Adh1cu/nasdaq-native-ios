@@ -10,9 +10,18 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
+      # 真液态玻璃（glassEffect / 新 Tab Bar）须 iOS 26 SDK 编译：
+      # macos-26 runner 默认 Xcode 26.6，这里再显式选装机里最新的 Xcode 26 并打印版本核对
+      - name: Select latest Xcode 26
+        run: |
+          ls -d /Applications/Xcode_26*.app
+          LATEST=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$LATEST"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Preflight
