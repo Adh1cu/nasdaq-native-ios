@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var importFailed = false
     @State private var clearStage = 0
     @State private var exportURL: URL?
+    @State private var notifDenied = false
 
     private let presets: [PresetOption] = [
         PresetOption(id: "system", name: "系统"),
@@ -35,6 +36,39 @@ struct SettingsView: View {
                     NavigationLink("重新导入") { ImportView(mode: .full) }
                         .listRowBackground(theme.card)
                     NavigationLink("管理持仓") { ManageHoldingsView() }
+                        .listRowBackground(theme.card)
+                }
+                Section("提醒") {
+                    Toggle("限额变化提醒", isOn: Binding(
+                        get: { store.user.limitAlertsEnabled },
+                        set: { on in
+                            store.user.limitAlertsEnabled = on
+                            store.saveUser()
+                            if on {
+                                Task {
+                                    await LimitAlert.requestAuthorizationIfNeeded()
+                                    notifDenied = await LimitAlert.authorizationStatus() == .denied
+                                }
+                                LimitAlert.scheduleNext()
+                            } else {
+                                LimitAlert.cancel()
+                            }
+                        }))
+                        .listRowBackground(theme.card)
+                    if store.user.limitAlertsEnabled {
+                        Text(notifDenied
+                             ? "系统通知没开，去 iPhone 设置里给纳指管家打开通知。"
+                             : "持仓基金限额变了发通知，后台在数据更新后查（系统调度，可能延迟）。")
+                            .font(.caption)
+                            .foregroundStyle(notifDenied ? theme.red : theme.muted)
+                            .listRowBackground(theme.card)
+                    }
+                    Toggle("灵动岛导入引导", isOn: Binding(
+                        get: { store.user.importGuideEnabled },
+                        set: { store.user.importGuideEnabled = $0; store.saveUser() }))
+                        .listRowBackground(theme.card)
+                    Text("导入时切到支付宝录屏，灵动岛上显示该滑什么。")
+                        .font(.caption).foregroundStyle(theme.muted)
                         .listRowBackground(theme.card)
                 }
                 Section("主题") {
@@ -104,7 +138,7 @@ struct SettingsView: View {
             .foregroundStyle(theme.text)
             .navigationTitle("设置")
             .toolbar { Button("完成") { dismiss() } }
-            .onAppear { prepareExport() }
+            .onAppear { prepareExport(); Task { notifDenied = await LimitAlert.authorizationStatus() == .denied } }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
                 guard case .success(let url) = result,
                       url.startAccessingSecurityScopedResource() else { return }

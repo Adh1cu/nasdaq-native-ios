@@ -14,7 +14,7 @@ struct ImportView: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
 
-    enum Step { case holdings, plans, confirm, calibrate, calConfirm, newPlan }
+    enum Step: Equatable { case holdings, plans, confirm, calibrate, calConfirm, newPlan }
     @State private var step: Step = .holdings
     @State private var holdingsResult = ParseResult()
     @State private var plansResult = ParseResult()
@@ -51,7 +51,13 @@ struct ImportView: View {
                 Button("关闭") { dismiss() }
             }
         }
-        .onAppear { if mode == .calibrate { step = .calibrate } }
+        .onAppear {
+            if mode == .calibrate { step = .calibrate }
+            startGuide()
+        }
+        .onDisappear { ImportGuide.shared.end() }
+        .onChange(of: step) { _, _ in updateGuide() }
+        .onChange(of: busyText) { _, _ in updateGuide() }
         .photosPicker(isPresented: $showPicker, selection: $pickerItems,
                       maxSelectionCount: 12, matching: .any(of: [.images, .videos]))
         .onChange(of: pickerItems) { _, items in
@@ -460,6 +466,41 @@ struct ImportView: View {
         default:
             break
         }
+    }
+
+
+    // MARK: - 灵动岛引导
+    private var guideContent: (title: String, instruction: String, progress: Double) {
+        if busyText != nil {
+            return ("识别中", "别关 App，正在读录屏里的持仓和计划", 0.75)
+        }
+        switch step {
+        case .holdings:
+            return ("录屏滑持仓", "支付宝「基金 → 持有」从上滑到底，顺带滑过「买卖计划」", 0.25)
+        case .plans:
+            return ("录屏滑计划", "支付宝「持有 → 买卖计划」滑到底，已暂停的计划也要滑到", 0.5)
+        case .confirm:
+            return ("核对结果", "回纳指管家看识别结果，缺的按提示补截", 0.9)
+        case .calibrate:
+            return ("录屏滑持仓", "支付宝「基金 → 持有」从上滑到底，别截断", 0.4)
+        case .calConfirm:
+            return ("核对校准", "回纳指管家确认份额校准结果", 0.9)
+        case .newPlan:
+            return ("补截计划", "新基金的计划页滑一遍，或跳过", 0.95)
+        }
+    }
+    private func startGuide() {
+        guard store.user.importGuideEnabled else { return }
+        let g = guideContent
+        ImportGuide.shared.start(modeName: mode == .calibrate ? "截图校准" : "导入",
+                                 title: g.title, instruction: g.instruction,
+                                 progress: g.progress)
+    }
+    private func updateGuide() {
+        guard store.user.importGuideEnabled else { return }
+        let g = guideContent
+        ImportGuide.shared.update(title: g.title, instruction: g.instruction,
+                                  progress: g.progress)
     }
 
     // MARK: - 保存

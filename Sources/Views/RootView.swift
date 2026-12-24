@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         // 主题在根部解析后经 environment 下发四页；这里读到的 scheme 是系统深浅
@@ -19,6 +20,12 @@ struct RootView: View {
         .tint(theme.accent)
         .environment(\.theme, theme)
         .preferredColorScheme(forcedScheme)
+        .onChange(of: scenePhase) { _, phase in
+            // 进后台时排下一次限额检查
+            if phase == .background, store.user.limitAlertsEnabled {
+                LimitAlert.scheduleNext()
+            }
+        }
     }
 
     private var forcedScheme: ColorScheme? {
