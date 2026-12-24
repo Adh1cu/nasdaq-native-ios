@@ -68,8 +68,10 @@ for sym in ["发送测试通知", "scheduleTestNotification", "testNote"]:
 chk("abs(w) > 60" in src and "abs(w) > abs(h) * 2" in src,
     "市场页横滑缺方向判定 abs(width)>60 且 >abs(height)*2")
 # 滚动条全隐藏：PageScroll（四页/导入/恐贪详情）+ 设置/管理持仓两个 List
-chk(src.count(".scrollIndicators(.hidden)") >= 3,
-    "滚动条须全隐藏（PageScroll + 两个 List 共三处）")
+# 逐文件查：仓库文件版本不一致时能直接看出缺哪个文件（曾因 Components.swift 未同步计数 2<3）
+for _f, _n in [("Sources/Views/Components.swift", 1), ("Sources/Views/SettingsView.swift", 2)]:
+    _c = (root/_f).read_text().count(".scrollIndicators(.hidden)")
+    chk(_c >= _n, f"滚动条须全隐藏：{_f} 应有 {_n} 处 scrollIndicators(.hidden)，实际 {_c} 处")
 chk(".scrollIndicators(.visible" not in src and ".scrollIndicators(.automatic" not in src,
     "不许显式显示滚动条")
 # 视频长图拼接管线：密集抽帧探针 + 关键帧选择 + Vision 配准分段拼接 + 长图切片
