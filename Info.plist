@@ -23,6 +23,11 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array><string>UIInterfaceOrientationPortrait</string></array>
 	<key>NSCameraUsageDescription</key><string>拍摄支付宝持仓/计划截图用于导入识别</string>
-	<key>NSPhotoLibraryUsageDescription</key><string>选择支付宝持仓/计划截图用于导入识别</string>
+	<key>NSPhotoLibraryUsageDescription</key><string>选择支付宝持仓/计划录屏视频或截图用于导入识别</string>
+	<key>UIBackgroundModes</key>
+	<array><string>fetch</string></array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array><string>com.adh1cu.nasdaq-dca.limit-refresh</string></array>
+	<key>NSSupportsLiveActivities</key><true/>
 </dict>
 </plist>

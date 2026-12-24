@@ -26,6 +26,30 @@ targets:
         MARKETING_VERSION: "2.0"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_PREVIEWS: "NO"
+        CODE_SIGN_ENTITLEMENTS: App.entitlements
+    dependencies:
+      - target: NasdaqDCAWidgets
+        embed: true
+  NasdaqDCAWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: WidgetSources
+      - path: Sources/Shared
+    settings:
+      base:
+        PRODUCT_NAME: NasdaqDCAWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.adh1cu.nasdaq-dca.widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: WidgetInfo.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_PREVIEWS: "NO"
+        CODE_SIGN_ENTITLEMENTS: Widget.entitlements
+        SKIP_INSTALL: "YES"
 schemes:
   NasdaqDCA:
     build:
