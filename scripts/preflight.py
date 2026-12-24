@@ -26,6 +26,10 @@ import re
 chk(not re.search(r'(?<![0-9A-Za-z_.%")])\.\d', src), "裸浮点字面量 .50 类（须写 0.50）")
 chk(".glassEffect(" not in src, "glassEffect 当前 SDK 不可用，须 material 兜底")
 chk("Self.donutDark" in src and "Self.donutLight" in src, "donut 色板须 Self. 前缀引用")
+for sym in ["VNRecognizeTextRequest","AVAssetImageGenerator","OCRParser","matchFundLine",
+            "themePreset","themeAccentHex","themeTexture","ParticleSphere","已暂停的计划也要截"]:
+    chk(sym in src, f"第二阶段缺 {sym}")
+chk("待实现" not in src, "仍有待实现占位")
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
 print("preflight ok")
