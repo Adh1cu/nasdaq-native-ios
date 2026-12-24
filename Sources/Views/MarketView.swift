@@ -18,9 +18,12 @@ struct MarketView: View {
 
                 if panel == 0 { limitsPanel } else { newsPanel }
             }
+            // 横滑切面板须横向占主导：只看横向位移时，竖滑的拇指弧线左漂
+            // （尤其滑到底橡皮筋顶住后滑得更长）会误触切到新闻
             .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { v in
-                if v.translation.width < -40 { panel = 1 }
-                else if v.translation.width > 40 { panel = 0 }
+                let w = v.translation.width, h = v.translation.height
+                guard abs(w) > 60, abs(w) > abs(h) * 2 else { return }
+                panel = w < 0 ? 1 : 0
             })
             .navigationTitle("市场")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton() } }
