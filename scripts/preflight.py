@@ -61,16 +61,31 @@ chk("截图导入" not in (root/"Sources/Views/HomeView.swift").read_text(),
 fg = limits.get("fear_greed") or {}
 chk(len(fg.get("history", [])) >= 100, "包内 limits.json 恐贪历史不足")
 chk(len(fg.get("components", [])) == 7, "包内 limits.json 恐贪分项须 7 个")
-# 测试通知：设置按钮 + 3 秒系统排程（划掉后台也能收到）
-for sym in ["发送测试通知", "scheduleTestNotification",
-            "UNTimeIntervalNotificationTrigger(timeInterval: 3"]:
-    chk(sym in src, f"测试通知缺 {sym}")
-# 视频长图拼接管线：密集抽帧探针 + 关键帧选择 + Vision 配准拼接 + 长图切片
+# 测试通知是临时入口，测完已删，不许残留
+for sym in ["发送测试通知", "scheduleTestNotification", "testNote"]:
+    chk(sym not in src, f"测试通知入口须已删除，残留 {sym}")
+# 市场页横滑须方向判定（竖滑拇指弧线左漂误触切新闻）
+chk("abs(w) > 60" in src and "abs(w) > abs(h) * 2" in src,
+    "市场页横滑缺方向判定 abs(width)>60 且 >abs(height)*2")
+# 滚动条全隐藏：PageScroll（四页/导入/恐贪详情）+ 设置/管理持仓两个 List
+chk(src.count(".scrollIndicators(.hidden)") >= 3,
+    "滚动条须全隐藏（PageScroll + 两个 List 共三处）")
+chk(".scrollIndicators(.visible" not in src and ".scrollIndicators(.automatic" not in src,
+    "不许显式显示滚动条")
+# 视频长图拼接管线：密集抽帧探针 + 关键帧选择 + Vision 配准分段拼接 + 长图切片
+# 先拼长图后识别为主路，认不全才补认关键帧；尾部控制中心帧须丢弃
 for sym in ["VNTranslationalImageRegistrationRequest", "selectKeyframes",
-            "stitchLongImage", "sliceLongImage", "laplacianVariance",
-            "extractProbes"]:
+            "stitchSegments", "sliceLongImage", "laplacianVariance",
+            "extractProbes", "dropTailScene", "needsFallback", "补认关键帧"]:
     chk(sym in src, f"视频拼接管线缺 {sym}")
+chk("stitchLongImage" not in src, "旧单段拼接 stitchLongImage 须已移除")
 chk("seconds / 0.7" not in src, "视频抽帧仍是旧 0.7 秒稀疏间隔")
+# 折行基金名：全角归一化 + 折行拼接 + Vision 真实子框（只认国泰的根因修复）
+for sym in ["normalizeFundName", "boundingBox(for:", '"（"', '"）"']:
+    chk(sym in src, f"折行基金名修复缺 {sym}")
+# dsh-my-funds(MIT) 容错表移植 P0
+for sym in ["repairSigns", '"．"', '"％"', "\\u{2212}", "n.v / 100"]:
+    chk(sym in src, f"dsh容错表缺 {sym}")
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
 print("preflight ok")
