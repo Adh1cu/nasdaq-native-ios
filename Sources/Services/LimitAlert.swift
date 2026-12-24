@@ -46,30 +46,6 @@ enum LimitAlert {
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
-
-    /// 设置里的测试通知：点击后排 3 秒触发。本地通知由系统排程，
-    /// 退出 App、划掉后台都不影响到点推送。返回 false = 系统通知没开/排程失败。
-    /// 固定 identifier：连点只保留最后一次，不会连环弹。
-    static func scheduleTestNotification() async -> Bool {
-        await requestAuthorizationIfNeeded()
-        let status = await authorizationStatus()
-        guard status == .authorized || status == .provisional || status == .ephemeral else {
-            return false
-        }
-        let content = UNMutableNotificationContent()
-        content.title = "测试通知"
-        content.body = "推送通了，划掉后台也能收到。"
-        content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 3, repeats: false)
-        let request = UNNotificationRequest(identifier: "test-notification",
-                                            content: content, trigger: trigger)
-        do {
-            try await UNUserNotificationCenter.current().add(request)
-            return true
-        } catch {
-            return false
-        }
-    }
 }
 
 /// 前台也弹横幅（不然打开 App 时限额变了反而看不到通知）

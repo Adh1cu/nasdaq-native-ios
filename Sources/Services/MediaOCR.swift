@@ -5,12 +5,14 @@ import CoreImage
 import UIKit
 
 /// 媒体识别：截图走 Vision 两路（原图 + 对比增强）投票。
-/// 视频走长图拼接管线（参考 ScrollCap 的 Vision 配准拼接思路，MIT）：
+/// 视频先拼长图后识别（参考 ScrollCap 的 Vision 配准拼接思路，MIT）：
 /// 密集抽帧（约每 0.25 秒一帧的缩略图）→ 帧差去重 + 清晰度过滤选关键帧
-/// → VNTranslationalImageRegistrationRequest 对齐相邻关键帧、拼成长图
-/// → 长图切片 OCR；关键帧逐帧 OCR 同时保留作兜底，拼接失败不丢数据。
-/// 正常手速滑动时每张卡都会在某个清晰关键帧/长图切片里完整出现，
-/// 不要求用户放慢手速。收益符号再用像素颜色校验（红=正、绿=负）。
+/// → 丢弃尾部控制中心等场景突变帧 → VNTranslationalImageRegistrationRequest
+/// 对齐关键帧拼成长图（对不上的帧另起一段，如切到已暂停页签）
+/// → 长图切片 OCR 为主路（另加第一关键帧整帧覆盖页眉总金额/待确认）；
+/// 只有拼接失败或认不全（有基金缺字段/字段判坏）时才补认关键帧：
+/// 先隔帧补认，仍不全再补剩余帧。正常手速滑动不要求用户放慢。
+/// 收益符号逐路用该路图片的像素颜色校验（红=正、绿=负）。
 enum MediaOCR {
 
     struct Outcome {
@@ -29,15 +31,18 @@ enum MediaOCR {
             let passes = await recognizeOne(image)
             for words in passes {
                 if kind == nil || kind == .holdings {
-                    holdingPasses.append(OCRParser.parsePass(words: words, kind: .holdings))
+                    var pass = OCRParser.parsePass(words: words, kind: .holdings)
+                    // 每路用自己那张图校颜色（bbox 与该图坐标系一致）
+                    if kind != .plans {
+                        var one = [pass]
+                        colorSignCheck(passes: &one, image: image)
+                        pass = one[0]
+                    }
+                    holdingPasses.append(pass)
                 }
                 if kind == nil || kind == .plans {
                     planPasses.append(OCRParser.parsePass(words: words, kind: .plans))
                 }
-            }
-            // 颜色校验只对第一张图的 bbox 成立，不能拿第一张图去校后面图的坐标
-            if i == 0, kind != .plans, !holdingPasses.isEmpty {
-                colorSignCheck(passes: &holdingPasses, image: image)
             }
         }
         return Outcome(
@@ -46,7 +51,7 @@ enum MediaOCR {
             framesUsed: images.count)
     }
 
-    // MARK: - 视频：密集抽帧 → 关键帧 → 拼长图 → 切片 OCR
+    // MARK: - 视频：密集抽帧 → 关键帧 → 先拼长图 → 切片 OCR（主路）
 
     static func recognizeVideo(url: URL, kind: OCRKind?,
                                progress: @escaping (String) -> Void) async -> Outcome {
@@ -55,7 +60,8 @@ enum MediaOCR {
         guard !probes.isEmpty else {
             return Outcome(holdings: ParseResult(), plans: ParseResult(), framesUsed: 0)
         }
-        let keyTimes = selectKeyframes(probes).map { probes[$0].time }
+        let keyIndices = dropTailScene(probes, selectKeyframes(probes))
+        let keyTimes = keyIndices.map { probes[$0].time }
         let keyframes = await extractFrames(url: url, times: keyTimes,
                                             maxSize: CGSize(width: 1206, height: 2622))
             .map { $0.image }
@@ -66,47 +72,114 @@ enum MediaOCR {
         var holdingPasses: [ParseResult] = []
         var planPasses: [ParseResult] = []
         var seen = Set<String>()
-        func addPass(_ words: [OCRWord]) {
+        func addPass(_ words: [OCRWord], image: CGImage) {
             let signature = words.map(\.text).joined(separator: "|")
             if seen.contains(signature) { return }
             seen.insert(signature)
             if kind == nil || kind == .holdings {
-                holdingPasses.append(OCRParser.parsePass(words: words, kind: .holdings))
+                var pass = OCRParser.parsePass(words: words, kind: .holdings)
+                if kind != .plans {
+                    var one = [pass]
+                    colorSignCheck(passes: &one, image: image)
+                    pass = one[0]
+                }
+                holdingPasses.append(pass)
             }
             if kind == nil || kind == .plans {
                 planPasses.append(OCRParser.parsePass(words: words, kind: .plans))
             }
         }
+        func merged() -> Outcome {
+            Outcome(holdings: OCRParser.merge(holdingPasses, kind: .holdings),
+                    plans: OCRParser.merge(planPasses, kind: .plans),
+                    framesUsed: keyframes.count)
+        }
 
-        // 关键帧逐帧识别（兜底 + 第一帧含页眉总金额/待确认）
-        for (i, frame) in keyframes.enumerated() {
-            progress("识别关键帧 \(i + 1)/\(keyframes.count)…")
-            let words = await visionWords(frame)
-            let before = holdingPasses.count
-            addPass(words)
-            if i == 0, kind != .plans, holdingPasses.count > before {
-                var one = [holdingPasses[before]]
-                colorSignCheck(passes: &one, image: frame)
-                holdingPasses[before] = one[0]
+        // 主路一：第一关键帧整帧（页眉总金额/待确认只在整帧里，长图裁掉了）
+        progress("识别中…")
+        addPass(await visionWords(keyframes[0]), image: keyframes[0])
+
+        // 主路二：先拼长图再切片识别，被屏幕切开的卡片在长图里是完整的。
+        // 识别路数从关键帧数（约 20）降到切片数（约 4–8），速度接近截图。
+        var stitched = false
+        if keyframes.count > 1 {
+            progress("拼接长图…")
+            let segments = await stitchSegments(keyframes)
+            stitched = !segments.isEmpty
+            let chunks = segments.flatMap {
+                sliceLongImage($0, screenHeight: keyframes[0].height)
+            }
+            for (i, chunk) in chunks.enumerated() {
+                progress("识别长图 \(i + 1)/\(chunks.count)…")
+                addPass(await visionWords(chunk), image: chunk)
             }
         }
 
-        // 拼长图后切片识别：被屏幕切开的卡片在长图里是完整的
-        if keyframes.count > 1 {
-            progress("拼接长图…")
-            if let longImage = await stitchLongImage(keyframes) {
-                let chunks = sliceLongImage(longImage, screenHeight: keyframes[0].height)
-                for (i, chunk) in chunks.enumerated() {
-                    progress("识别长图 \(i + 1)/\(chunks.count)…")
-                    addPass(await visionWords(chunk))
+        // 兜底：拼接失败或认不全才补认关键帧。先隔帧补认（每张卡在多个
+        // 关键帧里出现，隔帧足够覆盖），仍不全再补剩余帧，不差于逐帧全认。
+        if keyframes.count > 1, !stitched || needsFallback(merged(), kind: kind) {
+            let even = stride(from: 2, to: keyframes.count, by: 2).map { $0 }
+            for (n, i) in even.enumerated() {
+                progress("补认关键帧 \(n + 1)/\(even.count)…")
+                addPass(await visionWords(keyframes[i]), image: keyframes[i])
+            }
+            if needsFallback(merged(), kind: kind) {
+                let odd = stride(from: 1, to: keyframes.count, by: 2).map { $0 }
+                for (n, i) in odd.enumerated() {
+                    progress("补认关键帧 \(n + 1)/\(odd.count)…")
+                    addPass(await visionWords(keyframes[i]), image: keyframes[i])
                 }
             }
         }
 
-        return Outcome(
-            holdings: OCRParser.merge(holdingPasses, kind: .holdings),
-            plans: OCRParser.merge(planPasses, kind: .plans),
-            framesUsed: keyframes.count)
+        return merged()
+    }
+
+    /// 认不全判定：没认出基金，或有基金缺核心字段，或字段被校验判坏。
+    /// 只看已认出的基金是否完整——预期总数未知，缺整只基金靠补截引导兜底。
+    private static func needsFallback(_ outcome: Outcome, kind: OCRKind?) -> Bool {
+        // kind 未指定时两类都认，任一类认全即不兜底
+        if kind == nil {
+            return needsFallback(outcome, kind: .holdings)
+                && needsFallback(outcome, kind: .plans)
+        }
+        if kind == .holdings {
+            let hs = outcome.holdings.holdings
+            if hs.isEmpty { return true }
+            for h in hs.values {
+                guard let amount = h.amount, let profit = h.profit else { return true }
+                if amount.flag == "bad" || profit.flag == "bad" { return true }
+            }
+        }
+        if kind == .plans {
+            let ps = outcome.plans.plans
+            if ps.isEmpty { return true }
+            for p in ps.values {
+                guard let plan = p.plan, let periods = p.periods,
+                      let cum = p.cum else { return true }
+                if plan.flag == "bad" || periods.flag == "bad"
+                    || cum.flag == "bad" { return true }
+            }
+        }
+        return false
+    }
+
+    /// 丢弃尾部场景突变帧：停录屏时滑出的控制中心与支付宝页帧差巨大、
+    /// 亮度也明显偏离全片中位数。这类帧清晰度最高反而会被选为关键帧，
+    /// 白跑识别还可能污染投票。只截尾部一小段，防误截正常内容。
+    private static func dropTailScene(_ probes: [FrameProbe], _ keys: [Int]) -> [Int] {
+        guard keys.count > 2 else { return keys }
+        let means = probes.map(\.mean).sorted()
+        let median = means[means.count / 2]
+        for pos in 1..<keys.count {
+            let a = probes[keys[pos - 1]], b = probes[keys[pos]]
+            if meanAbsDiff(a.grid, b.grid) > 0.18,
+               abs(b.mean - median) > 0.12,
+               keys.count - pos <= max(2, keys.count / 3) {
+                return Array(keys[..<pos])
+            }
+        }
+        return keys
     }
 
     /// 一帧的轻量探针：内容区灰度网格（帧差）+ 拉普拉斯方差（清晰度）
@@ -114,6 +187,7 @@ enum MediaOCR {
         var time: Double
         var grid: [Float]        // 48×96 亮度 0...1
         var sharpness: Double
+        var mean: Double         // 内容区平均亮度，尾部场景突变判定用
     }
 
     /// 密集抽缩略图探针：约每 0.25 秒一帧，上限 160 帧（约 40 秒），内存只存网格
@@ -130,8 +204,10 @@ enum MediaOCR {
         for thumb in thumbs {
             guard let content = contentCrop(thumb.image),
                   let grid = grayGrid(content, width: 48, height: 96) else { continue }
-            probes.append(FrameProbe(time: thumb.time, grid: grid,
-                                     sharpness: laplacianVariance(grid, width: 48, height: 96)))
+            probes.append(FrameProbe(
+                time: thumb.time, grid: grid,
+                sharpness: laplacianVariance(grid, width: 48, height: 96),
+                mean: Double(grid.reduce(0, +)) / Double(max(1, grid.count))))
         }
         return probes
     }
@@ -199,30 +275,58 @@ enum MediaOCR {
         return selected
     }
 
-    // MARK: - 长图拼接（Vision 配准对齐 + 重叠区校验）
+    // MARK: - 长图拼接（Vision 配准对齐 + 重叠区校验，分段）
 
-    /// 相邻关键帧内容区对齐后，只把新露出的底部条带接上去。
-    /// 配准失败/反向滚动/重叠对不上的帧跳过拼接（其逐帧 OCR 已兜底）。
-    private static func stitchLongImage(_ keyframes: [CGImage]) async -> CGImage? {
+    /// 关键帧内容区逐帧对齐，只把新露出的底部条带接上去，拼成分段长图。
+    /// 参考帧始终是上次成功拼接的帧：中间跳过的糊帧/小位移帧不打断链条。
+    /// 对不上（切页签、往回滑、大跳跃）的帧另起一段整帧入图，不硬拼——
+    /// 硬拼会把周期性卡片版式错位一卡、重复或吞掉标题（本地录屏实测）。
+    /// 位移封顶 0.65 个内容区：关键帧间隔约 0.25 秒，正常手速一帧滚不了
+    /// 那么多，超了多半是版式周期造成的假匹配。
+    private static func stitchSegments(_ keyframes: [CGImage]) async -> [CGImage] {
         let contents = keyframes.compactMap { contentCrop($0) }
-        guard contents.count > 1, let first = contents.first else { return nil }
+        guard let first = contents.first else { return [] }
         let width = first.width
         let contentH = first.height
+        let maxTotalH = 15000
+        var segments: [CGImage] = []
         var strips: [(image: CGImage, dy: Int)] = [(first, contentH)]
         var totalH = contentH
-        let maxTotalH = 15000
+        var ref = 0
+        func closeSegment() {
+            if let image = renderStrips(strips, width: width,
+                                         contentH: contentH, totalH: totalH) {
+                segments.append(image)
+            }
+        }
         for idx in 1..<contents.count {
-            let prev = contents[idx - 1]
             let cur = contents[idx]
             guard cur.width == width, cur.height == contentH else { continue }
-            guard let dy = await scrollOffset(reference: prev, target: cur),
-                  dy >= Int(Double(contentH) * 0.02) else { continue }
-            if totalH + dy > maxTotalH { break }
-            strips.append((cur, dy))
-            totalH += dy
+            let offset = await scrollOffset(reference: contents[ref], target: cur)
+            // 几乎没滚（静止/重复帧）：跳过，不另起段
+            if offset.rawDy < Int(Double(contentH) * 0.02), offset.err <= 0.08 {
+                continue
+            }
+            if let dy = offset.dy, dy <= Int(Double(contentH) * 0.65),
+               totalH + dy <= maxTotalH {
+                strips.append((cur, dy))
+                totalH += dy
+                ref = idx
+                continue
+            }
+            closeSegment()
+            strips = [(cur, contentH)]
+            totalH = contentH
+            ref = idx
         }
-        guard strips.count > 1,
-              let ctx = CGContext(data: nil, width: width, height: totalH,
+        closeSegment()
+        return segments
+    }
+
+    private static func renderStrips(_ strips: [(image: CGImage, dy: Int)],
+                                     width: Int, contentH: Int,
+                                     totalH: Int) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: width, height: totalH,
                                   bitsPerComponent: 8, bytesPerRow: width * 4,
                                   space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -231,7 +335,7 @@ enum MediaOCR {
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: totalH))
         var topOffset = 0
         for strip in strips {
-            // 取该帧底部 dy 高的条带（首帧 dy=整高）；CGContext 原点左下，y 换算
+            // 取该帧底部 dy 高的条带（段首帧 dy=整高）；CGContext 原点左下，y 换算
             let srcRect = CGRect(x: 0, y: contentH - strip.dy, width: width, height: strip.dy)
             if let piece = strip.image.cropping(to: srcRect) {
                 let destY = totalH - topOffset - strip.dy
@@ -243,11 +347,16 @@ enum MediaOCR {
     }
 
     /// 内容滚动了多少像素（向上滚为正）。Vision 配准给位移量，
-    /// 再用重叠区像素差校验方向并微调；配准不可用时退到行剖面搜索。
-    private static func scrollOffset(reference: CGImage, target: CGImage) async -> Int? {
+    /// 再用重叠区像素差校验方向并逐行微调；配准不可用/误差大时退行剖面搜索。
+    /// 误差阈值 0.06：计划页卡片版式周期重复，旧阈值 0.05 会贴线拒掉
+    /// 正确拼接（本地录屏误差多在 0.050–0.059），0.08 又会假匹配重复卡。
+    /// dy 为 nil 表示对不上；rawDy/err 供调用方区分小位移与场景切换。
+    private static func scrollOffset(reference: CGImage, target: CGImage)
+        async -> (dy: Int?, rawDy: Int, err: Double) {
         let gridW = 48, gridH = 384
         guard let refGrid = grayGrid(reference, width: gridW, height: gridH),
-              let tgtGrid = grayGrid(target, width: gridW, height: gridH) else { return nil }
+              let tgtGrid = grayGrid(target, width: gridW, height: gridH)
+        else { return (nil, 0, 1) }
         func forwardError(_ dyRows: Int) -> Double {
             overlapError(refGrid, tgtGrid, dyRows: dyRows, width: gridW, height: gridH)
         }
@@ -258,28 +367,35 @@ enum MediaOCR {
         var bestErr = Double.greatestFiniteMagnitude
         if let dyPx = await registrationOffset(reference: reference, target: target) {
             let dyRows = Int((dyPx / Double(reference.height) * Double(gridH)).rounded())
-            // 配准值附近微调，取重叠误差最小的
-            for cand in stride(from: max(2, dyRows - 8), through: dyRows + 8, by: 2)
+            // 配准值附近逐行微调，取重叠误差最小的
+            for cand in max(2, dyRows - 8)...(dyRows + 8)
             where cand < Int(Double(gridH) * 0.9) {
                 let err = forwardError(cand)
                 if err < bestErr { bestErr = err; bestRows = cand }
             }
-            // 反向滚动（往回滑）不拼接
-            if let rows = bestRows, backwardError(rows) < bestErr - 0.01 { return nil }
         }
-        if bestRows == nil || bestErr > 0.05 {
-            // 行剖面全搜索兜底
+        if bestRows == nil || bestErr > 0.06 {
+            // 行剖面全搜索兜底：粗搜步长 4 行，再逐行微调
             bestErr = Double.greatestFiniteMagnitude
             bestRows = nil
             for cand in stride(from: 4, to: Int(Double(gridH) * 0.85), by: 4) {
                 let err = forwardError(cand)
                 if err < bestErr { bestErr = err; bestRows = cand }
             }
-            guard bestErr <= 0.05 else { return nil }
+            if let coarse = bestRows {
+                for cand in max(2, coarse - 4)...min(Int(Double(gridH) * 0.9), coarse + 4) {
+                    let err = forwardError(cand)
+                    if err < bestErr { bestErr = err; bestRows = cand }
+                }
+            }
         }
-        guard let rows = bestRows else { return nil }
-        let dy = Int((Double(rows) / Double(gridH) * Double(reference.height)).rounded())
-        return min(dy, Int(Double(reference.height) * 0.92))
+        guard let rows = bestRows else { return (nil, 0, 1) }
+        let rawDy = Int((Double(rows) / Double(gridH) * Double(reference.height)).rounded())
+        // 反向滚动（往回滑）不拼接；误差超阈值视为对不上
+        if bestErr > 0.06 || backwardError(rows) < bestErr - 0.01 {
+            return (nil, rawDy, bestErr)
+        }
+        return (min(rawDy, Int(Double(reference.height) * 0.92)), rawDy, bestErr)
     }
 
     /// Vision 平移配准（ScrollCap 同款）：返回位移量（像素，reference 尺寸系）
@@ -450,23 +566,50 @@ enum MediaOCR {
                 var words: [OCRWord] = []
                 for obs in observations {
                     guard let candidate = obs.topCandidates(1).first else { continue }
-                    // Vision 按行给结果，行内再按空格拆词并按字符占比切分横坐标，
-                    // 让 lineNumbers 的右半区过滤（minX 0.40）继续成立
+                    // Vision 按行给结果。行内按空白拆词，坐标优先用
+                    // boundingBox(for:) 的真实子框——整行一个观察时按字符
+                    // 占比猜横坐标会把金额猜到 minX 0.40 左边被过滤掉；
+                    // 子框拿不到才退回字符占比估算
                     let box = obs.boundingBox   // 归一化，原点左下
-                    let y0 = 1 - box.maxY, y1 = 1 - box.minY
-                    let parts = candidate.string.split(separator: " ").map(String.init)
-                    if parts.count <= 1 {
-                        words.append(OCRWord(text: candidate.string,
-                                             confidence: Double(candidate.confidence) * 100,
-                                             x0: box.minX, y0: y0, x1: box.maxX, y1: y1))
-                    } else {
-                        let totalChars = max(1, parts.reduce(0) { $0 + $1.count })
-                        var cursor = box.minX
-                        for part in parts {
+                    let text = candidate.string
+                    let conf = Double(candidate.confidence) * 100
+                    var ranges: [Range<String.Index>] = []
+                    var start: String.Index? = nil
+                    for idx in text.indices {
+                        if text[idx].isWhitespace {
+                            if let s = start { ranges.append(s..<idx); start = nil }
+                        } else if start == nil {
+                            start = idx
+                        }
+                    }
+                    if let s = start { ranges.append(s..<text.endIndex) }
+                    if ranges.isEmpty {
+                        words.append(OCRWord(text: text, confidence: conf,
+                                             x0: box.minX, y0: 1 - box.maxY,
+                                             x1: box.maxX, y1: 1 - box.minY))
+                        continue
+                    }
+                    let totalChars = max(1, ranges.reduce(0) { $0 + text[$1].count })
+                    var cursor = box.minX
+                    for range in ranges {
+                        let part = String(text[range])
+                        var partBox = box
+                        var real = false
+                        do {
+                            if let rect = try candidate.boundingBox(for: range) {
+                                partBox = rect.boundingBox
+                                real = true
+                            }
+                        } catch { real = false }
+                        if real {
+                            words.append(OCRWord(text: part, confidence: conf,
+                                                 x0: partBox.minX, y0: 1 - partBox.maxY,
+                                                 x1: partBox.maxX, y1: 1 - partBox.minY))
+                        } else {
                             let w = box.width * Double(part.count) / Double(totalChars)
-                            words.append(OCRWord(text: part,
-                                                 confidence: Double(candidate.confidence) * 100,
-                                                 x0: cursor, y0: y0, x1: cursor + w, y1: y1))
+                            words.append(OCRWord(text: part, confidence: conf,
+                                                 x0: cursor, y0: 1 - box.maxY,
+                                                 x1: cursor + w, y1: 1 - box.minY))
                             cursor += w
                         }
                     }

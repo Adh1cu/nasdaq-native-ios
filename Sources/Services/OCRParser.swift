@@ -5,6 +5,10 @@ import Foundation
 /// 与网页版两处差异（回归 7 张原图时发现，单路即 42/42 可见字段）：
 /// 1. fixNumToken 允许千分位点误认的 "4.274.76"（原正则多点直接判废）；
 /// 2. 累计定投的误认字表补「标」（原图 OCR 出「标计定投」）。
+/// 2026-12-25 真机截图只认国泰：Vision 把 (QDII)A 的括号读成全角（），
+/// 份额类正则只认半角 )，A/C 全断、无份额类的国泰独活。本地用用户 8 张
+/// 截图模拟全角括号复现（现逻辑 1/9），修法按折行拼接方案：clean 先做
+/// 全角归一化，matchFundLine 先拼折行基金名再匹配（模拟修后持仓 9/9）。
 
 struct OCRWord {
     var text: String
@@ -41,49 +45,92 @@ enum OCRParser {
     // MARK: - 文本清洗与数字纠错（对齐 ocrClean / fixNumToken）
     static func clean(_ s: String) -> String {
         var t = s.filter { !$0.isWhitespace }
+        // 全角归一化：数字/字母/括号。Vision 中文环境常把 (QDII)A 读成
+        // （QDII）A，不归一化份额类正则 QDII\)?([AC]) 必然断裂
         t = String(t.map { ch -> Character in
-            if let v = ch.unicodeScalars.first, v.value >= 0xFF10, v.value <= 0xFF19 {
-                return Character(UnicodeScalar(v.value - 65248)!)
+            if let v = ch.unicodeScalars.first {
+                if v.value >= 0xFF10, v.value <= 0xFF19 {   // ０-９
+                    return Character(UnicodeScalar(v.value - 65248)!)
+                }
+                if v.value >= 0xFF21, v.value <= 0xFF3A {   // Ａ-Ｚ
+                    return Character(UnicodeScalar(v.value - 65248)!)
+                }
+                if v.value >= 0xFF41, v.value <= 0xFF5A {   // ａ-ｚ
+                    return Character(UnicodeScalar(v.value - 65248)!)
+                }
             }
-            return ch
+            switch ch {
+            case "（": return "("
+            case "）": return ")"
+            case "【": return "["
+            case "】": return "]"
+            default: return ch
+            }
         })
+        // dsh-my-funds(MIT) 容错表移植：全角标点补全 ．％− 与不换行空格
         t = t.replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "。", with: ".")
+            .replacingOccurrences(of: "．", with: ".")
+            .replacingOccurrences(of: "％", with: "%")
             .replacingOccurrences(of: "＋", with: "+")
-        for dash in ["－", "—", "–"] { t = t.replacingOccurrences(of: dash, with: "-") }
+            .replacingOccurrences(of: "\u{00A0}", with: "")
+            .replacingOccurrences(of: "\u{3000}", with: "")
+        for dash in ["－", "—", "–", "\u{2212}"] { t = t.replacingOccurrences(of: dash, with: "-") }
         t = regexReplace(t, "Q[DO0][I1lJND]{1,3}", "QDII", caseInsensitive: true)
         t = t.replacingOccurrences(of: "QDII))", with: "QDII)")
         return t
     }
 
-    struct NumToken { var v: Double; var pct: Bool; var dec: Int }
+    struct NumToken { var v: Double; var pct: Bool; var dec: Int; }
+
+    /// dsh repairSigns 移植：Vision 把负号读成中点类字符（·18·97 = -18.97），
+    /// 行首中点=负号，其余夹在数字间的中点=小数点。
+    static func repairSigns(_ raw: String) -> String {
+        var s = raw
+        s = regexReplace(s, "^[·・‧∙•](?=[\\dOolISBZGL|!])", "-")
+        s = regexReplace(s, "(\\d)[·・‧∙•](?=\\d)", "$1.")
+        return s
+    }
 
     static func fixNumToken(_ raw: String) -> NumToken? {
-        var s = raw
-        s = regexReplace(s, "^[^\\d+\\-一十]+", "")
+        var s = repairSigns(raw)
+        s = regexReplace(s, "^[^\\d+\\-一十OolISBZGL|!]+", "")
         s = regexReplace(s, "[^\\d.,:;+\\-%]+$", "")
         guard s.contains(where: { $0.isNumber }) else { return nil }
         let pct = s.contains("%")
         s = s.replacingOccurrences(of: "%", with: "")
         s = regexReplace(s, "一(?=\\d)", "-")
         s = regexReplace(s, "十(?=\\d)", "+")
-        if regexMatch(s, "^[\\dOolISB.,:;+\\-]+$") != nil {
+        // dsh digitFix 移植：补 Z→2/G→6/L/|/!→1，小写 o 应为 0（原写 1 是错的）
+        if regexMatch(s, "^[\\dOolISBZGL|!.,:;+\\-]+$") != nil {
             s = s.replacingOccurrences(of: "O", with: "0")
-                .replacingOccurrences(of: "o", with: "1")
+                .replacingOccurrences(of: "o", with: "0")
                 .replacingOccurrences(of: "l", with: "1")
                 .replacingOccurrences(of: "I", with: "1")
+                .replacingOccurrences(of: "L", with: "1")
+                .replacingOccurrences(of: "|", with: "1")
+                .replacingOccurrences(of: "!", with: "1")
                 .replacingOccurrences(of: "S", with: "5")
                 .replacingOccurrences(of: "B", with: "8")
+                .replacingOccurrences(of: "Z", with: "2")
+                .replacingOccurrences(of: "G", with: "6")
                 .replacingOccurrences(of: "D", with: "0")
         }
         s = regexReplace(s, "(\\d)[:;](\\d)", "$1.$2")
         if regexMatch(s, "^40\\.\\d{2}$") != nil { s = "+0" + String(s.dropFirst(2)) }
         guard regexMatch(s, "^[+-]?[\\d,.]+$") != nil else { return nil }
         var v = s
+        // 逗号歧义（dsh）：后跟 3 位=千分位删掉，后跟 2 位且无点=小数点
+        // （1,234→1234；4,28→4.28，原逻辑一律删逗号会把 4,28 读成 428）
+        v = regexReplace(v, ",(?=\\d{3}([,.]|$))", "")
+        v = v.replacingOccurrences(of: ",", with: ".")
         if v.filter({ $0 == "." }).count > 1 {
             v = regexReplace(v, "\\.(?=\\d{3}\\.)", "")
         }
-        v = v.replacingOccurrences(of: ",", with: "")
+        // 多点兜底（dsh assetNumber）：仍多点时只保留最后一个为小数点
+        if v.filter({ $0 == "." }).count > 1, let last = v.lastIndex(of: ".") {
+            v = v.replacingOccurrences(of: ".", with: "", range: v.startIndex..<last)
+        }
         guard let n = Double(v), n.isFinite else { return nil }
         let dec = v.split(separator: ".", omittingEmptySubsequences: false)
         return NumToken(v: n, pct: pct, dec: dec.count > 1 ? dec[1].count : 0)
@@ -137,15 +184,34 @@ enum OCRParser {
 
     enum FundMatch { case code(String); case unknownClass(String) }
 
+    /// 折行基金名拼接：持仓页长名折两行（摩根纳斯达克100指数 / (QDII)C、
+    /// 广发纳斯达克100ETF / 联接(QDII)C），先把下一行左半区拼回本行再匹配。
+    /// 防误伤：本行须像基金名开头（有公司名或纳斯达克），下一行是财富号
+    /// 分隔行/定投角标/纯数值时不拼，不跨卡片。
+    static func normalizeFundName(_ lines: [Line], _ i: Int) -> String {
+        let cur = lines[i].text
+        guard i + 1 < lines.count else { return cur }
+        guard matchCompany(cur) != nil || cur.contains("纳斯达克") || cur.contains("纳指")
+        else { return cur }
+        let next = lines[i + 1]
+        if regexMatch(next.text, "财富号|恢复申购|产品提醒") != nil { return cur }
+        let left = clean(next.words.filter { $0.x0 < 0.40 }.map(\.text).joined())
+        if left.isEmpty || left == "定投" { return cur }
+        if regexMatch(left, "^[+\\-]?[\\d,.%]+$") != nil { return cur }
+        return cur + left
+    }
+
     static func matchFundLine(_ lines: [Line], _ i: Int) -> FundMatch? {
         let line = lines[i]
         let next = i + 1 < lines.count ? lines[i + 1].text : ""
-        guard let company = matchCompany(line.text) else { return nil }
-        guard line.text.contains("纳斯达克") || line.text.contains("纳指") else { return nil }
-        guard (line.text + next).contains("100") || (line.text + next).contains("QDII") else { return nil }
+        let name = normalizeFundName(lines, i)
+        guard let company = matchCompany(name) else { return nil }
+        guard name.contains("纳斯达克") || name.contains("纳指") else { return nil }
+        guard (name + next).contains("100") || (name + next).contains("QDII") else { return nil }
         if regexMatch(line.text, "财富号|恢复申购|产品提醒") != nil { return nil }
-        let cls = regexGroups(line.text, "QDII\\)?([AC])(?![A-Za-z])")?.first
-            ?? regexGroups(next, "QDII\\)?([AC])(?![A-Za-z])")?.first
+        // 份额类：允许 ) 与 A/C 之间夹一个误认字符（如 (QDII)JA）
+        let cls = regexGroups(name, "QDII\\)?[^A-Za-z0-9]?([AC])(?![A-Za-z])")?.first
+            ?? regexGroups(next, "QDII\\)?[^A-Za-z0-9]?([AC])(?![A-Za-z])")?.first
         let cands = FundPool.all.filter { $0.name.hasPrefix(company) }
         if let cls, let hit = cands.first(where: { $0.name == company + cls }) {
             return .code(hit.code)
@@ -162,8 +228,14 @@ enum OCRParser {
     static func lineNumbers(_ line: Line, minX: Double) -> [LineNum] {
         var out: [LineNum] = []
         for w in line.words where w.x0 >= minX {
-            if let n = fixNumToken(clean(w.text)), n.dec == 2, !n.pct {
+            guard let n = fixNumToken(clean(w.text)), !n.pct else { continue }
+            if n.dec == 2 {
                 out.append(LineNum(v: n.v, c: w.confidence, x: w.x0,
+                                   bbox: (w.x0, w.y0, w.x1, w.y1)))
+            } else if n.dec == 0, abs(n.v) >= 1000 {
+                // 小数点整颗丢失（dsh candidatesOf）：427476→4274.76 候选进投票，
+                // 不再直接丢弃；置信度压低，单路命中时投票会标低置信警告
+                out.append(LineNum(v: n.v / 100, c: min(w.confidence, 50), x: w.x0,
                                    bbox: (w.x0, w.y0, w.x1, w.y1)))
             }
         }
@@ -266,7 +338,7 @@ enum OCRParser {
                    let v = Double(g.replacingOccurrences(of: ",", with: "")) {
                     p.cum = field(v, bc)
                 }
-                let planText = regexGroups(block, "买[入闪信]金[额寅]([\\d,]+\\.\\d{2})")?.first
+                let planText = regexGroups(block, "买[入人闪信和]金[额寅]([\\d,]+\\.\\d{2})")?.first
                     ?? regexGroups(block, "每日定投转入([\\d,]+\\.\\d{2})")?.first
                 if let g = planText, let v = Double(g.replacingOccurrences(of: ",", with: "")) {
                     p.plan = field(v, bc)
