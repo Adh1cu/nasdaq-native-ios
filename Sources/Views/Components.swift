@@ -327,6 +327,7 @@ struct PageScroll<Content: View>: View {
             VStack(alignment: .leading, spacing: 20) { content }
                 .padding(.horizontal, 18).padding(.vertical, 14)
         }
+        .scrollIndicators(.hidden)
         .background { ThemeBackground(theme: theme) }
         .foregroundStyle(theme.text)
         .tint(theme.accent)
