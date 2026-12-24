@@ -4,8 +4,8 @@ import Charts
 struct HomeView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.theme) private var theme
-    @State private var showSettings = false
     @State private var showImport = false
+    @State private var showFearGreed = false
     @State private var pendingText = ""
 
     var body: some View {
@@ -16,9 +16,9 @@ struct HomeView: View {
                 if store.user.holdings.isEmpty {
                     GlassCard {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("还没有数据，先截图导入。").font(.headline)
+                            Text("还没有数据，先导入数据。").font(.headline)
                             Button { showImport = true } label: {
-                                Label("截图导入", systemImage: "photo.on.rectangle")
+                                Label("导入数据", systemImage: "square.and.arrow.down")
                             }
                             .buttonStyle(AccentButtonStyle(theme: theme))
                         }
@@ -27,7 +27,10 @@ struct HomeView: View {
                     reconcileCard
                 }
                 chartCard(pal)
-                if let fg = store.limits?.fearGreed { fearGreedCard(fg, pal) }
+                if let fg = store.limits?.fearGreed {
+                    fearGreedCard(fg, pal)
+                        .onTapGesture { showFearGreed = true }
+                }
                 if let updated = store.limits?.updatedAt {
                     Text("限额数据更新 \(updated.replacingOccurrences(of: "T", with: " ").prefix(16)) · 以基金公司公告与支付宝显示为准")
                         .font(.caption).foregroundStyle(theme.muted)
@@ -37,13 +40,14 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("主页")
-            .toolbar {
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("设置")
-            }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton() } }
             .sheet(isPresented: $showImport) {
                 NavigationStack { ImportView(mode: .full) }
+            }
+            .sheet(isPresented: $showFearGreed) {
+                if let fg = store.limits?.fearGreed {
+                    FearGreedDetailView(fg: fg)
+                }
             }
             .onAppear {
                 pendingText = store.user.pending > 0 ? Fmt.num(store.user.pending) : ""
@@ -241,6 +245,9 @@ struct HomeView: View {
                     Text(fgSub(fg)).font(.caption).foregroundStyle(theme.muted)
                 }
                 Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.muted)
             }
         }
     }
@@ -292,5 +299,166 @@ struct FearGreedGauge: View {
             ctx.fill(Path(ellipseIn: CGRect(x: cx - 4.5, y: cy - 4.5, width: 9, height: 9)),
                      with: .color(ink))
         }
+    }
+}
+
+/// 恐贪详情：点卡片打开。历史走势（1月/3月/1年）+ 7 个分项分数条。
+/// 数据来自 limits.json fear_greed.history / components（CNN graphdata），
+/// 旧数据没有这两项时如实提示等下次数据更新，不编造。
+struct FearGreedDetailView: View {
+    var fg: FearGreed
+    @EnvironmentObject var store: AppStore
+    @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @State private var rangeDays = 90
+
+    var body: some View {
+        let pal = palette(store, theme)
+        NavigationStack {
+            PageScroll {
+                GlassCard {
+                    HStack(spacing: 18) {
+                        FearGreedGauge(score: fg.score, intl: store.user.upDownIntl,
+                                       dark: theme.isDark, ink: theme.text)
+                            .frame(width: 130, height: 78)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(Int(fg.score.rounded()))")
+                                .font(theme.displayFont(size: 36)).monospacedDigit()
+                            Text(fg.label).foregroundStyle(theme.muted)
+                            Text(compareLine).font(.caption).foregroundStyle(theme.muted)
+                        }
+                        Spacer()
+                    }
+                }
+                historyCard(pal)
+                componentsCard
+                Text("CNN Fear & Greed，7 个分项等权合成。0 极度恐惧，100 极度贪婪。")
+                    .font(.caption).foregroundStyle(theme.muted)
+            }
+            .navigationTitle("恐贪指数")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .environment(\.theme, theme)
+    }
+
+    private var compareLine: String {
+        var parts: [String] = []
+        if let p = fg.previousClose { parts.append("昨日 \(Int(p.rounded()))") }
+        if let p = fg.previous1Week { parts.append("一周前 \(Int(p.rounded()))") }
+        if let p = fg.previous1Month { parts.append("一月前 \(Int(p.rounded()))") }
+        if let p = fg.previous1Year { parts.append("一年前 \(Int(p.rounded()))") }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func historyCard(_ pal: Palette) -> some View {
+        let all = fg.history ?? []
+        let pts = Array(all.suffix(rangeDays))
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("历史走势").font(.headline)
+                    Spacer()
+                    Picker("区间", selection: $rangeDays) {
+                        Text("1月").tag(22)
+                        Text("3月").tag(66)
+                        Text("1年").tag(365)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 170)
+                }
+                if pts.count < 2 {
+                    Text("历史数据更新中，下次数据刷新后显示。")
+                        .font(.subheadline).foregroundStyle(theme.muted)
+                        .frame(maxWidth: .infinity, minHeight: 90)
+                } else {
+                    let diff = (pts.last?.score ?? 0) - (pts.first?.score ?? 0)
+                    HStack {
+                        Text("\(String(pts.first!.date.suffix(5))) → \(String(pts.last!.date.suffix(5)))")
+                            .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
+                        Spacer()
+                        Text(diff >= 0 ? "+\(Int(diff.rounded()))" : "\(Int(diff.rounded()))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(pal.trend(diff)).monospacedDigit()
+                    }
+                    Chart {
+                        ForEach([25.0, 45.0, 55.0, 75.0], id: \.self) { band in
+                            RuleMark(y: .value("分界", band))
+                                .foregroundStyle(theme.line)
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        }
+                        ForEach(pts) { p in
+                            AreaMark(x: .value("日期", p.date), y: .value("恐贪", p.score))
+                                .foregroundStyle(theme.accent.opacity(0.12))
+                                .interpolationMethod(.catmullRom)
+                        }
+                        ForEach(pts) { p in
+                            LineMark(x: .value("日期", p.date), y: .value("恐贪", p.score))
+                                .foregroundStyle(theme.accent)
+                                .interpolationMethod(.catmullRom)
+                        }
+                    }
+                    .chartYScale(domain: 0...100)
+                    .chartXAxis(.hidden)
+                    .frame(height: 170)
+                    Text("虚线为极度恐惧/恐惧/中性/贪婪/极度贪婪分界（25/45/55/75）")
+                        .font(.caption).foregroundStyle(theme.muted)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var componentsCard: some View {
+        let comps = fg.components ?? []
+        GlassCard {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("分项").font(.headline).padding(.bottom, 6)
+                if comps.isEmpty {
+                    Text("分项数据更新中，下次数据刷新后显示。")
+                        .font(.subheadline).foregroundStyle(theme.muted)
+                } else {
+                    ForEach(Array(comps.enumerated()), id: \.element.key) { i, c in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text(c.name)
+                                    Text(c.label).font(.caption)
+                                        .foregroundStyle(theme.muted)
+                                }
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(theme.fill)
+                                        Capsule().fill(componentColor(c.score))
+                                            .frame(width: geo.size.width
+                                                   * min(max(c.score, 0), 100) / 100)
+                                    }
+                                }
+                                .frame(height: 6)
+                            }
+                            Text("\(Int(c.score.rounded()))")
+                                .font(.headline).monospacedDigit()
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                        .padding(.vertical, 7)
+                        if i < comps.count - 1 { ThemeDivider() }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 分项条颜色：恐惧端绿、贪婪端红（红涨绿跌口径），国际口径反过来
+    private func componentColor(_ score: Double) -> Color {
+        let fearSide = score < 45, greedSide = score > 55
+        if !fearSide && !greedSide { return theme.amber }
+        let intl = store.user.upDownIntl
+        if fearSide { return intl ? theme.red : theme.green }
+        return intl ? theme.green : theme.red
     }
 }

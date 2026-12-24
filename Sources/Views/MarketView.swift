@@ -23,6 +23,7 @@ struct MarketView: View {
                 else if v.translation.width > 40 { panel = 0 }
             })
             .navigationTitle("市场")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton() } }
         }
     }
 

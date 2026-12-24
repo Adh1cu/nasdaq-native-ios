@@ -5,30 +5,39 @@ import UniformTypeIdentifiers
 
 enum ImportMode { case full, calibrate }
 
-/// 视频/截图导入向导（对齐网页版三步 + 校准单步）：
-/// 录屏滑过持仓/计划页选视频即可，抽帧 Vision OCR + 字段投票；
-/// 截图多选同样走。结果只读卡片，缺字段给「补截这张」精确指引，不让用户填数字。
+/// 导入数据向导（用户 2026-12-24 定流程）：
+/// 入口叫「导入数据」，进来先选视频还是截图。
+/// 视频：传两个——持仓视频、计划视频，都识别完再统一看结果补录。
+/// 截图：持仓截图、计划截图两步。补录统一在结果页按类提示去哪截图，
+/// 不在每张卡片里混着要持仓又要计划。识别 Vision OCR + 字段投票，
+/// 不让用户填数字。校准为单步，只更新已有持仓。
 struct ImportView: View {
     var mode: ImportMode
     @EnvironmentObject var store: AppStore
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
 
-    enum Step: Equatable { case holdings, plans, confirm, calibrate, calConfirm, newPlan }
-    @State private var step: Step = .holdings
+    enum Method { case video, screenshot }
+    enum Step: Equatable {
+        case choose, holdings, plans, confirm, calibrate, calConfirm, newPlan
+    }
+    @State private var step: Step = .choose
+    @State private var method: Method = .video
     @State private var holdingsResult = ParseResult()
     @State private var plansResult = ParseResult()
     @State private var busyText: String?
     @State private var pickerItems: [PhotosPickerItem] = []
-    @State private var supplement: (kind: OCRKind, code: String?)?
+    @State private var supplementKind: OCRKind?
     @State private var calJoin: [String: Bool] = [:]
     @State private var joinedNew: [String] = []
     @State private var showPicker = false
-    @State private var pickerKind: OCRKind? = .holdings
+    @State private var pickerKind: OCRKind = .holdings
+    @State private var pickerVideo = true   // 当前选择器只收视频还是只收截图
 
     var body: some View {
         PageScroll {
             switch step {
+            case .choose: chooseStep
             case .holdings: holdingsStep
             case .plans: plansStep
             case .confirm: confirmStep
@@ -44,7 +53,7 @@ struct ImportView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .navigationTitle(mode == .calibrate ? "截图校准" : "导入")
+        .navigationTitle(mode == .calibrate ? "校准持仓" : "导入数据")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -59,7 +68,8 @@ struct ImportView: View {
         .onChange(of: step) { _, _ in updateGuide() }
         .onChange(of: busyText) { _, _ in updateGuide() }
         .photosPicker(isPresented: $showPicker, selection: $pickerItems,
-                      maxSelectionCount: 12, matching: .any(of: [.images, .videos]))
+                      maxSelectionCount: pickerVideo ? 1 : 12,
+                      matching: pickerVideo ? .videos : .images)
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
             let kind = pickerKind
@@ -68,38 +78,97 @@ struct ImportView: View {
         }
     }
 
+    // MARK: - 选方法
+    private var chooseStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("怎么导入？").font(theme.displayFont(size: 28))
+            Text("两种都行，识别都在本机完成，不用填数字。")
+                .foregroundStyle(theme.muted)
+            methodCard(
+                icon: "video.fill", title: "视频导入",
+                desc: "录两个视频：一个滑持仓，一个滑计划。传上来自动识别。",
+                method: .video)
+            methodCard(
+                icon: "photo.on.rectangle", title: "截图导入",
+                desc: "截持仓列表和计划列表，可多选一起传。",
+                method: .screenshot)
+            ParticleSphere().frame(height: 200)
+        }
+    }
+
+    private func methodCard(icon: String, title: String, desc: String,
+                            method m: Method) -> some View {
+        Button {
+            method = m
+            step = .holdings
+        } label: {
+            HStack(spacing: 16) {
+                Image(systemName: icon)
+                    .font(.system(size: 26))
+                    .foregroundStyle(theme.accent)
+                    .frame(width: 52, height: 52)
+                    .background(theme.accentBg, in: RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline).foregroundStyle(theme.text)
+                    Text(desc).font(.subheadline).foregroundStyle(theme.muted)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.muted)
+            }
+            .padding(18)
+            .background(theme.card, in: RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24)
+                .strokeBorder(theme.glassBorder, lineWidth: 1))
+        }
+        .disabled(busyText != nil)
+    }
+
     // MARK: - 步骤页
     private var holdingsStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             stepDots(1)
-            Text("截持仓").font(theme.displayFont(size: 28))
-            Text("录一段视频：在支付宝「基金 → 持有」从上滑到底，持仓别截断；或多选持仓列表截图。视频里顺带滑过计划页的话，下一步自动跳过。")
+            Text(method == .video ? "持仓视频" : "截持仓")
+                .font(theme.displayFont(size: 28))
+            Text(method == .video
+                 ? "在支付宝「基金 → 持有」录屏，从上滑到底，全部持仓都滑到。录完传这个视频。"
+                 : "支付宝「基金 → 持有」，截全全部持仓，别截断，可多选。")
                 .foregroundStyle(theme.muted)
-            uploadButton("选择录屏视频或截图", kind: nil)
-            ParticleSphere().frame(height: 220)
+            uploadButton(method == .video ? "选择持仓视频" : "选择持仓截图",
+                         kind: .holdings, video: method == .video)
+            Button("换一种导入方法") { step = .choose }
+                .foregroundStyle(theme.accent)
+            ParticleSphere().frame(height: 200)
         }
     }
 
     private var plansStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             stepDots(2)
-            Text("截计划").font(theme.displayFont(size: 28))
-            Text("支付宝「持有 → 买卖计划」，截全每条计划，买入金额别截断。")
+            Text(method == .video ? "计划视频" : "截计划")
+                .font(theme.displayFont(size: 28))
+            Text(method == .video
+                 ? "再录一个：支付宝「持有 → 买卖计划」从上滑到底，每条计划的买入金额都滑到。"
+                 : "支付宝「持有 → 买卖计划」，截全每条计划，买入金额别截断。")
                 .foregroundStyle(theme.muted)
             HStack(alignment: .top, spacing: 12) {
                 Text("!").font(.headline).foregroundStyle(theme.amberText)
                     .frame(width: 26, height: 26)
                     .background(theme.amberBg, in: Circle())
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("已暂停的计划也要截").font(.headline)
-                    Text("别只截正在扣款的。漏截暂停计划，投入金额会算错。")
+                    Text(method == .video ? "已暂停的计划也要滑到" : "已暂停的计划也要截")
+                        .font(.headline)
+                    Text("别只\(method == .video ? "滑" : "截")正在扣款的。漏了暂停计划，投入金额会算错。")
                         .font(.subheadline).foregroundStyle(theme.muted)
                 }
             }
             .padding(16)
             .background(theme.amberBg, in: RoundedRectangle(cornerRadius: 20))
-            uploadButton("选择录屏视频或截图", kind: .plans)
-            Button("跳过") { step = .confirm }
+            uploadButton(method == .video ? "选择计划视频" : "选择计划截图",
+                         kind: .plans, video: method == .video)
+            Button("没有计划，跳过") { step = .confirm }
                 .foregroundStyle(theme.accent)
             ParticleSphere().frame(height: 200)
         }
@@ -107,11 +176,12 @@ struct ImportView: View {
 
     private var calibrateStep: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("截持仓，校准份额").font(theme.displayFont(size: 28))
-            Text("支付宝「基金 → 持有」，截全全部持仓，别截断；也可以录一段滑到底的视频。只更新金额和份额，计划不动。")
+            Text("校准持仓").font(theme.displayFont(size: 28))
+            Text("支付宝「基金 → 持有」，录一段滑到底的视频，或截全全部持仓。只更新金额和份额，计划不动。")
                 .foregroundStyle(theme.muted)
-            uploadButton("选择录屏视频或截图", kind: .holdings)
-            ParticleSphere().frame(height: 200)
+            uploadButton("选择持仓视频", kind: .holdings, video: true)
+            uploadButton("选择持仓截图", kind: .holdings, video: false)
+            ParticleSphere().frame(height: 180)
             GlassCard {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("当前估算").font(.caption).foregroundStyle(theme.muted)
@@ -129,9 +199,10 @@ struct ImportView: View {
     private var newPlanStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("新基金已加入").font(theme.displayFont(size: 28))
-            Text("\(joinedNew.map { store.fund($0).name }.joined(separator: "、")) 已加入持仓。再补一张计划页：支付宝「持有 → 买卖计划」，买入金额别截断。")
+            Text("\(joinedNew.map { store.fund($0).name }.joined(separator: "、")) 已加入持仓。再补计划：支付宝「持有 → 买卖计划」，买入金额别截断。")
                 .foregroundStyle(theme.muted)
-            uploadButton("选择录屏视频或截图", kind: .plans)
+            uploadButton("选择计划视频", kind: .plans, video: true)
+            uploadButton("选择计划截图", kind: .plans, video: false)
             Button("暂无计划，先跳过") { dismiss() }
                 .foregroundStyle(theme.accent)
         }
@@ -147,20 +218,21 @@ struct ImportView: View {
         }
     }
 
-    private func uploadButton(_ title: String, kind: OCRKind?) -> some View {
+    private func uploadButton(_ title: String, kind: OCRKind, video: Bool) -> some View {
         Button {
             pickerKind = kind
+            pickerVideo = video
             showPicker = true
         } label: {
             VStack(spacing: 8) {
-                Image(systemName: "video.badge.plus")
+                Image(systemName: video ? "video.badge.plus" : "photo.on.rectangle")
                     .font(.system(size: 30))
                 Text(title).font(.headline)
-                Text("视频抽帧识别 · 截图可多选").font(.caption)
+                Text(video ? "抽帧识别，正常速度滑就行" : "可多选").font(.caption)
             }
             .foregroundStyle(theme.accent)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 34)
+            .padding(.vertical, 30)
             .background(theme.card, in: RoundedRectangle(cornerRadius: 28))
             .overlay(RoundedRectangle(cornerRadius: 28)
                 .strokeBorder(theme.accentBorder, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])))
@@ -168,7 +240,7 @@ struct ImportView: View {
         .disabled(busyText != nil)
     }
 
-    // MARK: - 确认页（全量导入）
+    // MARK: - 确认页（全量导入）：两个视频/两组截图都看完，补录按类统一提示
     private var confirmCodes: [String] {
         Array(Set(holdingsResult.holdings.keys).union(plansResult.plans.keys))
             .sorted {
@@ -178,30 +250,54 @@ struct ImportView: View {
             }
     }
 
+    private func holdIssue(_ code: String) -> Bool {
+        let h = holdingsResult.holdings[code]
+        return h?.amount == nil || h?.amount?.flag != ""
+            || h?.profit == nil || h?.profit?.flag != ""
+    }
+    private func planIssue(_ code: String) -> Bool {
+        let p = plansResult.plans[code]
+        return p?.plan == nil || p?.plan?.flag != ""
+    }
+
     private var confirmStep: some View {
         let codes = confirmCodes
         let sum = codes.reduce(0.0) { $0 + (holdingsResult.holdings[$1]?.amount?.value ?? 0) }
         let totalOff = holdingsResult.total.map {
             sum > 0 && (sum < $0.value * 0.99 || sum > $0.value * 1.01)
         } ?? false
+        let holdMissing = codes.filter { holdIssue($0) }
+        let planMissing = codes.filter { planIssue($0) }
         return VStack(alignment: .leading, spacing: 14) {
             stepDots(3)
             Text("看结果").font(theme.displayFont(size: 28))
-            Text(codes.isEmpty ? "没识别到，重新截。"
-                 : "识别到 \(codes.count) 只。没截全的按卡片提示补。")
+            Text(codes.isEmpty ? "没识别到，重新导入。"
+                 : "识别到 \(codes.count) 只。没看清的在下面统一补。")
                 .foregroundStyle(theme.muted)
-            if totalOff {
-                guideRow(text: "持仓没截全。支付宝「基金 → 持有」，截全全部持仓，别截断。",
-                         kind: .holdings, code: nil)
+            if totalOff || !holdMissing.isEmpty {
+                supplementCard(
+                    title: "持仓没看清",
+                    names: holdMissing.map { store.fund($0).name },
+                    guide: totalOff && holdMissing.isEmpty
+                        ? "持仓没截全。去支付宝「基金 → 持有」截图，截全全部持仓，别截断。"
+                        : "去支付宝「基金 → 持有」截图，滑到上面这几只，金额和收益别截断。",
+                    kind: .holdings)
+            }
+            if !planMissing.isEmpty {
+                supplementCard(
+                    title: "计划没看清",
+                    names: planMissing.map { store.fund($0).name },
+                    guide: "去支付宝「持有 → 买卖计划」截图，滑到上面这几只，买入金额别截断。已暂停的计划也要截。",
+                    kind: .plans)
             }
             ForEach(codes, id: \.self) { code in
                 confirmCard(code)
             }
             Text("待确认保存后在主页填。").font(.subheadline).foregroundStyle(theme.muted)
             HStack(spacing: 12) {
-                Button("重截") {
+                Button("重新导入") {
                     holdingsResult = ParseResult(); plansResult = ParseResult()
-                    step = .holdings
+                    step = .choose
                 }
                 .buttonStyle(.bordered)
                 Button("保存") { saveFullImport(codes) }
@@ -211,13 +307,33 @@ struct ImportView: View {
         }
     }
 
+    /// 补录统一入口：一类一个，写清去哪截图，补完合并回结果页
+    private func supplementCard(title: String, names: [String],
+                                guide: String, kind: OCRKind) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(theme.amberText)
+            if !names.isEmpty {
+                Text(names.joined(separator: "、")).font(.subheadline)
+            }
+            Text(guide).font(.subheadline).foregroundStyle(theme.muted)
+            Button(kind == .holdings ? "补截持仓" : "补截计划") {
+                supplementKind = kind
+                pickerKind = kind
+                pickerVideo = false
+                showPicker = true
+            }
+            .buttonStyle(AccentButtonStyle(theme: theme))
+            .disabled(busyText != nil)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(theme.amberBg, in: RoundedRectangle(cornerRadius: 20))
+    }
+
     @ViewBuilder
     private func confirmCard(_ code: String) -> some View {
         let h = holdingsResult.holdings[code]
         let p = plansResult.plans[code]
-        let holdIssue = h?.amount == nil || h?.amount?.flag != ""
-            || h?.profit == nil || h?.profit?.flag != ""
-        let planIssue = p?.plan == nil || p?.plan?.flag != ""
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text(store.fund(code).name).font(.headline)
@@ -234,14 +350,6 @@ struct ImportView: View {
                     .compactMap({ $0 }).first(where: { !$0.isEmpty }) {
                     Text(why).font(.caption).foregroundStyle(theme.amberText)
                 }
-                if holdIssue {
-                    guideRow(text: "没看清。支付宝「基金 → 持有」，滑到\(store.fund(code).name)，金额和收益别截断。",
-                             kind: .holdings, code: code)
-                }
-                if planIssue {
-                    guideRow(text: "没截到。支付宝「持有 → 买卖计划」，滑到\(store.fund(code).name)，买入金额别截断。",
-                             kind: .plans, code: code)
-                }
             }
         }
     }
@@ -253,23 +361,6 @@ struct ImportView: View {
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
                 .foregroundStyle(value == nil ? theme.amberText : (color ?? theme.text))
         }
-    }
-
-    private func guideRow(text: String, kind: OCRKind, code: String?) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(text).font(.subheadline).foregroundStyle(theme.muted)
-            Spacer()
-            Button("补截这张") {
-                supplement = (kind, code)
-                pickerKind = kind
-                showPicker = true
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(theme.accent)
-            .disabled(busyText != nil)
-        }
-        .padding(12)
-        .background(theme.amberBg, in: RoundedRectangle(cornerRadius: 16))
     }
 
     // MARK: - 校准确认
@@ -305,7 +396,7 @@ struct ImportView: View {
                     .foregroundStyle(theme.muted)
             }
             if existing.isEmpty && new.isEmpty {
-                Text("没识别到持仓，换一张清晰的截图或视频再试。")
+                Text("没识别到持仓，换一段清晰的视频或截图再试。")
                     .foregroundStyle(theme.muted)
             }
             if !missed.isEmpty {
@@ -370,7 +461,7 @@ struct ImportView: View {
         }
     }
 
-    private func handlePicked(_ items: [PhotosPickerItem], kind: OCRKind?) async {
+    private func handlePicked(_ items: [PhotosPickerItem], kind: OCRKind) async {
         busyText = "识别中…"
         defer { busyText = nil }
         var images: [CGImage] = []
@@ -408,13 +499,11 @@ struct ImportView: View {
             framesUsed: a.framesUsed + b.framesUsed)
     }
 
-    private func applyOutcome(_ outcome: MediaOCR.Outcome, kind: OCRKind?) {
-        if let sup = supplement {
-            supplement = nil
-            if sup.kind == .holdings {
-                let codes = sup.code.map { [$0] } ?? Array(outcome.holdings.holdings.keys)
-                for code in codes {
-                    guard let got = outcome.holdings.holdings[code] else { continue }
+    private func applyOutcome(_ outcome: MediaOCR.Outcome, kind: OCRKind) {
+        if let supKind = supplementKind {
+            supplementKind = nil
+            if supKind == .holdings {
+                for (code, got) in outcome.holdings.holdings {
                     var cur = holdingsResult.holdings[code] ?? ParsedHolding()
                     if let amount = got.amount { cur.amount = amount }
                     if let profit = got.profit { cur.profit = profit }
@@ -422,9 +511,7 @@ struct ImportView: View {
                 }
                 if holdingsResult.total == nil { holdingsResult.total = outcome.holdings.total }
             } else {
-                let codes = sup.code.map { [$0] } ?? Array(outcome.plans.plans.keys)
-                for code in codes {
-                    guard let got = outcome.plans.plans[code] else { continue }
+                for (code, got) in outcome.plans.plans {
                     var cur = plansResult.plans[code] ?? ParsedPlan()
                     if let plan = got.plan { cur.plan = plan }
                     if let periods = got.periods { cur.periods = periods }
@@ -437,15 +524,11 @@ struct ImportView: View {
         }
         switch step {
         case .holdings:
+            // 持仓看完不跳步：计划视频/截图还要单独传，两个都看完才统一补录
             holdingsResult = outcome.holdings
-            if !outcome.plans.plans.isEmpty {
-                plansResult = outcome.plans
-                step = .confirm
-            } else {
-                step = .plans
-            }
+            step = .plans
         case .plans:
-            plansResult = OCRParser.merge([plansResult, outcome.plans], kind: .plans)
+            plansResult = outcome.plans
             step = .confirm
         case .calibrate:
             holdingsResult = outcome.holdings
@@ -468,17 +551,18 @@ struct ImportView: View {
         }
     }
 
-
     // MARK: - 灵动岛引导
     private var guideContent: (title: String, instruction: String, progress: Double) {
         if busyText != nil {
             return ("识别中", "别关 App，正在读录屏里的持仓和计划", 0.75)
         }
         switch step {
+        case .choose:
+            return ("导入数据", "选视频或截图，视频要录持仓和计划两个", 0.1)
         case .holdings:
-            return ("录屏滑持仓", "支付宝「基金 → 持有」从上滑到底，顺带滑过「买卖计划」", 0.25)
+            return ("录屏滑持仓", "支付宝「基金 → 持有」从上滑到底，全部持仓都滑到", 0.3)
         case .plans:
-            return ("录屏滑计划", "支付宝「持有 → 买卖计划」滑到底，已暂停的计划也要滑到", 0.5)
+            return ("录屏滑计划", "支付宝「持有 → 买卖计划」滑到底，已暂停的计划也要滑到", 0.55)
         case .confirm:
             return ("核对结果", "回纳指管家看识别结果，缺的按提示补截", 0.9)
         case .calibrate:
@@ -492,7 +576,7 @@ struct ImportView: View {
     private func startGuide() {
         guard store.user.importGuideEnabled else { return }
         let g = guideContent
-        ImportGuide.shared.start(modeName: mode == .calibrate ? "截图校准" : "导入",
+        ImportGuide.shared.start(modeName: mode == .calibrate ? "校准持仓" : "导入数据",
                                  title: g.title, instruction: g.instruction,
                                  progress: g.progress)
     }

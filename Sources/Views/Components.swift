@@ -245,28 +245,45 @@ extension View {
     }
 }
 
-/// 液态玻璃卡片（对齐网页版 .card：圆角 30、内边距 24x22、柔和双层阴影、
-/// 玻璃描边 + 顶部高光；当前 SDK 无 glassEffect 符号，用主题 card 色 + 高光渐变兜底，
-/// 冷灰蓝的 card 本身半透，背景纹理能透上来）
+/// 液态玻璃卡片：iOS 26+ 用系统 glassEffect 真玻璃（主题色 tint，保住预设观感），
+/// 旧系统退回主题 card 色 + 高光渐变兜底。圆角 30、内边距 24x22 对齐网页版 .card。
+/// 编译须 iOS 26 SDK（workflow macos-26 / Xcode 26），运行旧系统走兜底分支。
 struct GlassCard<Content: View>: View {
     @Environment(\.theme) private var theme
     @ViewBuilder var content: Content
     var body: some View {
-        content
+        let base = content
             .padding(.horizontal, 22).padding(.vertical, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.card, in: RoundedRectangle(cornerRadius: 30))
-            .overlay {
-                RoundedRectangle(cornerRadius: 30)
-                    .fill(LinearGradient(colors: [theme.hi.opacity(0.45), Color.clear],
-                                         startPoint: .top,
-                                         endPoint: UnitPoint(x: 0.5, y: 0.28)))
-                    .allowsHitTesting(false)
-            }
-            .overlay(RoundedRectangle(cornerRadius: 30)
-                .strokeBorder(theme.glassBorder, lineWidth: 1))
-            .shadow(color: theme.shadow, radius: 16, x: 0, y: 6)
-            .shadow(color: theme.shadow, radius: 2, x: 0, y: 1)
+        if #available(iOS 26.0, *) {
+            base.glassEffect(
+                .regular.tint(theme.card.opacity(theme.isDark ? 0.45 : 0.60)),
+                in: RoundedRectangle(cornerRadius: 30))
+        } else {
+            base
+                .background(theme.card, in: RoundedRectangle(cornerRadius: 30))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 30)
+                        .fill(LinearGradient(colors: [theme.hi.opacity(0.45), Color.clear],
+                                             startPoint: .top,
+                                             endPoint: UnitPoint(x: 0.5, y: 0.28)))
+                        .allowsHitTesting(false)
+                }
+                .overlay(RoundedRectangle(cornerRadius: 30)
+                    .strokeBorder(theme.glassBorder, lineWidth: 1))
+                .shadow(color: theme.shadow, radius: 16, x: 0, y: 6)
+                .shadow(color: theme.shadow, radius: 2, x: 0, y: 1)
+        }
+    }
+}
+
+/// 四页右上角统一设置齿轮（用户 2026-12-24 定：设置不能只有主页能开）
+struct SettingsGearButton: View {
+    @State private var showSettings = false
+    var body: some View {
+        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+            .accessibilityLabel("设置")
+            .sheet(isPresented: $showSettings) { SettingsView() }
     }
 }
 

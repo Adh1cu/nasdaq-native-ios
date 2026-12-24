@@ -31,9 +31,9 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    NavigationLink("截图校准") { ImportView(mode: .calibrate) }
+                    NavigationLink("校准持仓") { ImportView(mode: .calibrate) }
                         .listRowBackground(theme.card)
-                    NavigationLink("重新导入") { ImportView(mode: .full) }
+                    NavigationLink("重新导入数据") { ImportView(mode: .full) }
                         .listRowBackground(theme.card)
                     NavigationLink("管理持仓") { ManageHoldingsView() }
                         .listRowBackground(theme.card)

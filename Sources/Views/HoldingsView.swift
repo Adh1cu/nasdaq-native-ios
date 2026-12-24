@@ -87,6 +87,7 @@ struct HoldingsView: View {
                 }
             }
             .navigationTitle("持仓")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton() } }
         }
     }
 }

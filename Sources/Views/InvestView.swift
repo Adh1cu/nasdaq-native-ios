@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 今日投入：只查看，零按钮。实际扣款为主，计划弱化对照。
+/// 今日投入：只查看（右上角设置齿轮除外）。实际扣款为主，计划弱化对照。
 struct InvestView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.theme) private var theme
@@ -41,6 +41,7 @@ struct InvestView: View {
                 }
             }
             .navigationTitle("投入")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton() } }
         }
     }
 
