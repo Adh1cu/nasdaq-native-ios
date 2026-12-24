@@ -188,8 +188,11 @@ final class AppStore: ObservableObject {
         saveUser()
     }
     func clearAll() {
-        let keepIntl = user.upDownIntl
-        user = UserData(); user.upDownIntl = keepIntl
+        // 清空持仓与设置数据，主题/涨跌偏好保留（对齐网页版）
+        let keep = (user.upDownIntl, user.themePreset, user.themeAccentHex, user.themeTexture)
+        user = UserData()
+        user.upDownIntl = keep.0; user.themePreset = keep.1
+        user.themeAccentHex = keep.2; user.themeTexture = keep.3
         saveUser()
     }
 }
