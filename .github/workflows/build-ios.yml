@@ -1,0 +1,33 @@
+name: Build iOS IPA (unsigned, native)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: build-ios-native-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Preflight
+        run: python3 scripts/preflight.py
+      - name: Build IPA
+        run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NasdaqDCA-native-unsigned-ipa
+          path: NasdaqDCA-unsigned.ipa
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "native-ipa-${{ github.run_number }}" NasdaqDCA-unsigned.ipa \
+            --repo "${{ github.repository }}" \
+            --title "纳指管家原生 IPA #${{ github.run_number }}" \
+            --notes "未签名 IPA，自签侧载。"
