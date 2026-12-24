@@ -65,6 +65,12 @@ chk(len(fg.get("components", [])) == 7, "包内 limits.json 恐贪分项须 7 �
 for sym in ["发送测试通知", "scheduleTestNotification",
             "UNTimeIntervalNotificationTrigger(timeInterval: 3"]:
     chk(sym in src, f"测试通知缺 {sym}")
+# 视频长图拼接管线：密集抽帧探针 + 关键帧选择 + Vision 配准拼接 + 长图切片
+for sym in ["VNTranslationalImageRegistrationRequest", "selectKeyframes",
+            "stitchLongImage", "sliceLongImage", "laplacianVariance",
+            "extractProbes"]:
+    chk(sym in src, f"视频拼接管线缺 {sym}")
+chk("seconds / 0.7" not in src, "视频抽帧仍是旧 0.7 秒稀疏间隔")
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
 print("preflight ok")
