@@ -194,8 +194,15 @@ struct UserData: Codable {
     var lastCalibratedAt: String?
     var upDownIntl: Bool = false       // false=红涨绿跌（默认），true=绿涨红跌
     var chartMode: String = "portfolio"
+    // 主题（对齐网页版）：预设 system/a 高级黑/b 暖米白/c 冷灰蓝；
+    // 自定义强调色 #rrggbb（nil=跟随预设）与底色纹理 ""纯色/mist 雾面/matte 哑光，
+    // 选预设时清掉自定义两项，涨跌颜色不清。旧数据缺字段走默认值，不丢持仓。
+    var themePreset: String = "system"
+    var themeAccentHex: String?
+    var themeTexture: String = ""
     enum CodingKeys: String, CodingKey {
         case holdings, pending, overrides, snapshots, lastCalibratedAt, upDownIntl, chartMode
+        case themePreset, themeAccentHex, themeTexture
     }
     init() {}
     init(from decoder: Decoder) throws {
@@ -207,6 +214,17 @@ struct UserData: Codable {
         lastCalibratedAt = try c.decodeIfPresent(String.self, forKey: .lastCalibratedAt)
         upDownIntl = try c.decodeIfPresent(Bool.self, forKey: .upDownIntl) ?? false
         chartMode = try c.decodeIfPresent(String.self, forKey: .chartMode) ?? "portfolio"
+        let preset = try c.decodeIfPresent(String.self, forKey: .themePreset) ?? "system"
+        themePreset = ["system", "a", "b", "c"].contains(preset) ? preset : "system"
+        themeAccentHex = Self.validHex(try c.decodeIfPresent(String.self, forKey: .themeAccentHex))
+        let texture = try c.decodeIfPresent(String.self, forKey: .themeTexture) ?? ""
+        themeTexture = ["", "mist", "matte"].contains(texture) ? texture : ""
+    }
+    /// 只接受 #rrggbb，坏值当没设（回预设强调色），不让整份用户数据解码失败
+    static func validHex(_ raw: String?) -> String? {
+        guard let raw, raw.count == 7, raw.hasPrefix("#"),
+              raw.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
+        return raw.lowercased()
     }
 }
 
