@@ -22,6 +22,10 @@ for sym in ["SectorMark","FearGreedGauge","backupFunds","importBackup","recordSn
     chk(sym in src, f"缺关键实现 {sym}")
 chk(src.count('code: "')>=33, "基金池不足 33 只")
 chk("127.0.0.1" not in src and "URLRequest" not in src, "原生版混入套壳残留")
+import re
+chk(not re.search(r'(?<![0-9A-Za-z_.%")])\.\d', src), "裸浮点字面量 .50 类（须写 0.50）")
+chk(".glassEffect(" not in src, "glassEffect 当前 SDK 不可用，须 material 兜底")
+chk("Self.donutDark" in src and "Self.donutLight" in src, "donut 色板须 Self. 前缀引用")
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
 print("preflight ok")
