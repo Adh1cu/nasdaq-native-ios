@@ -200,9 +200,12 @@ struct UserData: Codable {
     var themePreset: String = "system"
     var themeAccentHex: String?
     var themeTexture: String = ""
+    var limitAlertsEnabled: Bool = true   // 限额变化本地推送
+    var importGuideEnabled: Bool = true   // 灵动岛导入引导
     enum CodingKeys: String, CodingKey {
         case holdings, pending, overrides, snapshots, lastCalibratedAt, upDownIntl, chartMode
         case themePreset, themeAccentHex, themeTexture
+        case limitAlertsEnabled, importGuideEnabled
     }
     init() {}
     init(from decoder: Decoder) throws {
@@ -219,6 +222,8 @@ struct UserData: Codable {
         themeAccentHex = Self.validHex(try c.decodeIfPresent(String.self, forKey: .themeAccentHex))
         let texture = try c.decodeIfPresent(String.self, forKey: .themeTexture) ?? ""
         themeTexture = ["", "mist", "matte"].contains(texture) ? texture : ""
+        limitAlertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .limitAlertsEnabled) ?? true
+        importGuideEnabled = try c.decodeIfPresent(Bool.self, forKey: .importGuideEnabled) ?? true
     }
     /// 只接受 #rrggbb，坏值当没设（回预设强调色），不让整份用户数据解码失败
     static func validHex(_ raw: String?) -> String? {
