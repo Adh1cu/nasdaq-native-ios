@@ -1,0 +1,97 @@
+import SwiftUI
+
+/// 今日投入：只查看，零按钮。实际扣款为主，计划弱化对照。
+struct InvestView: View {
+    @EnvironmentObject var store: AppStore
+
+    var body: some View {
+        let rows = store.user.holdings.sorted { a, b in
+            store.deduct(a) != store.deduct(b) ? store.deduct(a) > store.deduct(b)
+                : (a.plan != b.plan ? a.plan > b.plan : a.code < b.code)
+        }
+        NavigationStack {
+            PageScroll {
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(Fmt.daily(store.actualPerDay))
+                                .font(.system(size: 36, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                            Text("/日").foregroundStyle(.secondary)
+                        }
+                        Text("计划 \(Fmt.daily(store.plannedPerDay))/日")
+                            .foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                if rows.isEmpty {
+                    GlassCard { Text("暂无投入数据。").foregroundStyle(.secondary) }
+                } else {
+                    GlassCard {
+                        VStack(spacing: 4) {
+                            ForEach(Array(rows.enumerated()), id: \.element.code) { i, h in
+                                row(h)
+                                if i < rows.count - 1 { Divider() }
+                            }
+                        }
+                    }
+                    Text(conclusion)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .navigationTitle("投入")
+        }
+    }
+
+    private var conclusion: String {
+        var parts = ["实际投入 \(Fmt.daily(store.actualPerDay))",
+                     "计划 \(Fmt.daily(store.plannedPerDay))"]
+        if store.limitGap > 0 { parts.append("因限额未投 \(Fmt.daily(store.limitGap))") }
+        if store.blockedGap > 0 { parts.append("因暂停未投 \(Fmt.daily(store.blockedGap))") }
+        if !store.missingPlan.isEmpty { parts.append("\(store.missingPlan.count) 只计划没截到") }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func row(_ h: Holding) -> some View {
+        let f = store.fund(h.code)
+        let today = store.deduct(h)
+        let planMissing = h.plan <= 0 && f.status == "open"
+        let over = f.cap != nil && f.cap!.isFinite && h.plan > 0 && f.cap! < h.plan
+        let blocked = f.status != "open" && f.cap == nil
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(f.name)
+                if over {
+                    Tag(text: "限 \(Fmt.daily(f.cap!))/日 · 投不满，实际到账 \(Fmt.daily(today))", color: .red)
+                } else if f.status == "failed" {
+                    Tag(text: "扣款失败 · 实际到账 ¥0", color: .red)
+                } else if blocked {
+                    Tag(text: "暂停申购 · 实际到账 ¥0", color: .red)
+                } else if f.status != "open", let cap = f.cap {
+                    Tag(text: "支付宝限 \(Fmt.daily(cap))/日 · 实际到账 \(Fmt.daily(today))", color: .orange)
+                }
+                if !h.note.isEmpty {
+                    Text(h.note).font(.caption.weight(.semibold)).foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                if planMissing {
+                    Text("没截到").foregroundStyle(.orange)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        Text(Fmt.daily(today)).font(.headline).monospacedDigit()
+                            .foregroundStyle(today == 0 && h.plan > 0 ? Color.secondary : Color.primary)
+                        Text("/日").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if planMissing || today != h.plan {
+                    Text(planMissing ? "计划 没截到" : "计划 \(Fmt.daily(h.plan))/日")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+        }
+        .padding(.vertical, 8)
+    }
+}
