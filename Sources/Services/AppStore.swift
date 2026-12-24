@@ -1,4 +1,5 @@
 import Foundation
+import WidgetKit
 
 @MainActor
 final class AppStore: ObservableObject {
@@ -11,9 +12,11 @@ final class AppStore: ObservableObject {
 
     func load() async {
         loadUser()
+        var remoteOK = false
         if let data = try? await URLSession.shared.data(from: remoteURL).0,
            let decoded = decode(data) {
             limits = decoded
+            remoteOK = true
             try? data.write(to: cacheURL)
         } else if let data = try? Data(contentsOf: cacheURL), let decoded = decode(data) {
             limits = decoded
@@ -25,6 +28,76 @@ final class AppStore: ObservableObject {
         }
         inferSharesIfNeeded()
         recordSnapshot()
+        if remoteOK { checkLimitChanges() }
+        writeWidgetSnapshot()
+        if user.limitAlertsEnabled {
+            await LimitAlert.requestAuthorizationIfNeeded()
+            LimitAlert.scheduleNext()
+        }
+    }
+
+    /// 后台刷新（BGAppRefresh）：拉最新 limits.json，对比限额，变了发本地通知
+    func backgroundRefresh() async {
+        loadUser()
+        if let data = try? await URLSession.shared.data(from: remoteURL).0,
+           let decoded = decode(data) {
+            limits = decoded
+            try? data.write(to: cacheURL)
+            checkLimitChanges()
+            writeWidgetSnapshot()
+        }
+        if user.limitAlertsEnabled { LimitAlert.scheduleNext() }
+    }
+
+    // MARK: - 限额变化对比
+    private var limitStateURL: URL { docs.appendingPathComponent("limit-alert-state.json") }
+    private func currentLimitStates() -> [String: LimitState] {
+        var states: [String: LimitState] = [:]
+        for h in user.holdings {
+            let f = fund(h.code)
+            if let cap = f.cap {
+                states[h.code] = LimitState(status: f.status,
+                                            cap: cap.isInfinite ? nil : cap,
+                                            unlimited: cap.isInfinite)
+            } else {
+                states[h.code] = LimitState(status: f.status, cap: nil, unlimited: false)
+            }
+        }
+        return states
+    }
+    /// 与上次记录对比：首次/新持仓只记基线不通知；持仓限额真变了才汇总发一条。
+    /// 开关关着时也更新基线，重新打开不会补发旧变化。
+    func checkLimitChanges() {
+        guard limits != nil, !user.holdings.isEmpty else { return }
+        let current = currentLimitStates()
+        let previous = (try? Data(contentsOf: limitStateURL))
+            .flatMap { try? JSONDecoder().decode([String: LimitState].self, from: $0) } ?? [:]
+        var changes: [String] = []
+        for h in user.holdings {
+            guard let old = previous[h.code], let new = current[h.code], old != new
+            else { continue }
+            changes.append("\(fund(h.code).name) \(old.display) → \(new.display)")
+        }
+        if let data = try? JSONEncoder().encode(current) {
+            try? data.write(to: limitStateURL, options: .atomic)
+        }
+        guard user.limitAlertsEnabled, !changes.isEmpty else { return }
+        let body = changes.count <= 3
+            ? changes.joined(separator: "；")
+            : changes.prefix(3).joined(separator: "；") + " 等 \(changes.count) 只"
+        LimitAlert.notify(title: "限额变了", body: body,
+                          identifier: "limit-" + (limits?.updatedAt ?? "")
+                              + "-" + changes.joined(separator: ","))
+    }
+
+    // MARK: - 小组件快照
+    func writeWidgetSnapshot() {
+        SharedStore.writeSnapshot(WidgetSnapshot(
+            actualPerDay: actualPerDay, plannedPerDay: plannedPerDay,
+            limitGap: limitGap, totalAmount: totalAmount,
+            totalProfit: totalProfit, holdingsCount: user.holdings.count,
+            updatedAt: ISO8601DateFormatter().string(from: Date())))
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func decode(_ data: Data) -> LimitsData? {
@@ -42,6 +115,7 @@ final class AppStore: ObservableObject {
     }
     func saveUser() {
         if let data = try? JSONEncoder().encode(user) { try? data.write(to: userURL) }
+        writeWidgetSnapshot()
     }
 
     // MARK: - 基金合并（对齐网页版 fundOf）
@@ -190,9 +264,11 @@ final class AppStore: ObservableObject {
     func clearAll() {
         // 清空持仓与设置数据，主题/涨跌偏好保留（对齐网页版）
         let keep = (user.upDownIntl, user.themePreset, user.themeAccentHex, user.themeTexture)
+        let keepAlerts = (user.limitAlertsEnabled, user.importGuideEnabled)
         user = UserData()
         user.upDownIntl = keep.0; user.themePreset = keep.1
         user.themeAccentHex = keep.2; user.themeTexture = keep.3
+        user.limitAlertsEnabled = keepAlerts.0; user.importGuideEnabled = keepAlerts.1
         saveUser()
     }
 }
