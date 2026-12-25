@@ -34,6 +34,7 @@ struct ImportView: View {
     @State private var pickerKind: OCRKind = .holdings
     @State private var pickerVideo = true   // 当前选择器只收视频还是只收截图
     @State private var supplementNote: String?   // 补录后提示（已补充完成/还差几只）
+    @State private var cycleChoice: [String: String] = [:]  // code -> 周期选项键（认不出时用户选）
 
     var body: some View {
         PageScroll {
@@ -254,19 +255,22 @@ struct ImportView: View {
     // 没看清 = 字段缺失或判坏（bad）；warn（单路命中/置信低/多路不一致）值还在，
     // 只在卡片上标请核对，不进补截名单——否则完整视频也会报一堆没看清，
     // 补截回来还是单路 warn，提示永远清不掉（2026-12-25 真机实测）
+    /// 持仓/计划各自完整性：仅持仓（无定投）、仅计划（份额未确认）合法，
+    /// 不因对方没这只就报没看清
     private func holdIssue(_ code: String) -> Bool {
-        let h = holdingsResult.holdings[code]
-        return h?.amount == nil || h?.amount?.flag == "bad"
-            || h?.profit == nil || h?.profit?.flag == "bad"
+        guard let h = holdingsResult.holdings[code] else { return false }
+        return h.amount == nil || h.amount?.flag == "bad"
+            || h.profit == nil || h.profit?.flag == "bad"
     }
     private func planIssue(_ code: String) -> Bool {
-        let p = plansResult.plans[code]
-        return p?.plan == nil || p?.plan?.flag == "bad"
+        guard let p = plansResult.plans[code] else { return false }
+        return p.plan == nil || p.plan?.flag == "bad"
     }
 
     private var confirmStep: some View {
         let codes = confirmCodes
         let sum = codes.reduce(0.0) { $0 + (holdingsResult.holdings[$1]?.amount?.value ?? 0) }
+            + holdingsResult.unmatched.reduce(0.0) { $0 + ($1.holding?.amount?.value ?? 0) }
         let totalOff = holdingsResult.total.map {
             sum > 0 && (sum < $0.value * 0.99 || sum > $0.value * 1.01)
         } ?? false
@@ -305,7 +309,14 @@ struct ImportView: View {
             ForEach(codes, id: \.self) { code in
                 confirmCard(code)
             }
-            Text("待确认保存后在主页填。").font(.subheadline).foregroundStyle(theme.muted)
+            unmatchedSection(kind: .holdings)
+            unmatchedSection(kind: .plans)
+            if let pending = holdingsResult.pending {
+                Text("买入待确认 \(Fmt.money(pending.value))，保存时一并记下时间。")
+                    .font(.subheadline).foregroundStyle(theme.muted)
+            }
+            Text("未在本次导入中的已有持仓会保留，手动记录不丢。")
+                .font(.subheadline).foregroundStyle(theme.muted)
             HStack(spacing: 12) {
                 Button("重新导入") {
                     holdingsResult = ParseResult(); plansResult = ParseResult()
@@ -349,7 +360,18 @@ struct ImportView: View {
         let p = plansResult.plans[code]
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text(store.fund(code).name).font(.headline)
+                Text(FundMatcher.shared.name(of: code) ?? store.fund(code).name)
+                    .font(.headline)
+                if h == nil {
+                    Text("仅计划，份额还没确认").font(.caption)
+                        .foregroundStyle(theme.muted)
+                } else if p == nil {
+                    Text("仅持仓，没有定投计划").font(.caption)
+                        .foregroundStyle(theme.muted)
+                }
+                if p?.state == "paused" {
+                    Text("计划已暂停").font(.caption).foregroundStyle(theme.amberText)
+                }
                 HStack(spacing: 18) {
                     fieldCell("金额", h?.amount.map { Fmt.money($0.value) })
                     fieldCell("收益", h?.profit.map { Fmt.smoney($0.value) },
@@ -358,6 +380,29 @@ struct ImportView: View {
                                       .trend($0.value)
                               })
                     fieldCell("计划", p?.plan.map { "¥\(Fmt.daily($0.value).dropFirst())" })
+                }
+                if let p, p.plan != nil {
+                    if let cycle = p.cycle, cycle.frequency != .unknown {
+                        Text("周期：\(cycleText(cycle))").font(.caption)
+                            .foregroundStyle(theme.muted)
+                    } else {
+                        HStack(spacing: 8) {
+                            Text("周期没看清，选一下").font(.caption)
+                                .foregroundStyle(theme.amberText)
+                            Picker("周期", selection: Binding(
+                                get: { cycleChoice[code] ?? "unknown" },
+                                set: { cycleChoice[code] = $0 })) {
+                                Text("不确定").tag("unknown")
+                                Text("每日").tag("daily")
+                                Text("每周一").tag("weekly2")
+                                Text("每周三").tag("weekly4")
+                                Text("每周五").tag("weekly6")
+                                Text("每月1号").tag("monthly1")
+                                Text("每月15号").tag("monthly15")
+                            }
+                            .pickerStyle(.menu)
+                        }
+                    }
                 }
                 if let why = [h?.amount?.why, h?.profit?.why, p?.plan?.why]
                     .compactMap({ $0 }).first(where: { !$0.isEmpty }) {
@@ -373,6 +418,85 @@ struct ImportView: View {
             Text(value ?? "没看清")
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
                 .foregroundStyle(value == nil ? theme.amberText : (color ?? theme.text))
+        }
+    }
+
+
+    private func cycleText(_ cycle: PlanCycle) -> String {
+        switch cycle.frequency {
+        case .daily: return cycle.interval > 1 ? "每\(cycle.interval)天" : "每日"
+        case .weekly:
+            let names = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+            let wd = cycle.weekday.flatMap { names.indices.contains($0) ? names[$0] : nil } ?? ""
+            return (cycle.interval > 1 ? "每\(cycle.interval)周" : "每周") + wd
+        case .monthly:
+            let base = cycle.interval > 1 ? "每\(cycle.interval)个月" : "每月"
+            return base + (cycle.dayOfMonth.map { "\($0)号" } ?? "")
+        case .unknown: return "不确定"
+        }
+    }
+
+    private func chosenCycle(_ code: String, parsed: PlanCycle?) -> PlanCycle {
+        if let parsed, parsed.frequency != .unknown { return parsed }
+        switch cycleChoice[code] {
+        case "daily": return .daily
+        case "weekly2": return PlanCycle(frequency: .weekly, interval: 1, weekday: 2)
+        case "weekly4": return PlanCycle(frequency: .weekly, interval: 1, weekday: 4)
+        case "weekly6": return PlanCycle(frequency: .weekly, interval: 1, weekday: 6)
+        case "monthly1": return PlanCycle(frequency: .monthly, interval: 1, dayOfMonth: 1)
+        case "monthly15": return PlanCycle(frequency: .monthly, interval: 1, dayOfMonth: 15)
+        default: return .unknown
+        }
+    }
+
+    /// 没认准的行：原文 + 候选点选，不猜代码；不想要的可忽略
+    @ViewBuilder
+    private func unmatchedSection(kind: OCRKind) -> some View {
+        let items = kind == .holdings ? holdingsResult.unmatched : plansResult.unmatched
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(kind == .holdings ? "这几只没认准，点一下是哪只" : "这几条计划没认准，点一下是哪只")
+                    .font(.headline).foregroundStyle(theme.amberText)
+                ForEach(items) { item in
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(item.rawName).font(.subheadline.weight(.semibold))
+                            if let amount = item.holding?.amount {
+                                Text("金额 \(Fmt.money(amount.value))")
+                                    .font(.caption).foregroundStyle(theme.muted)
+                            }
+                            if let plan = item.plan?.plan {
+                                Text("每期 \(Fmt.money(plan.value))")
+                                    .font(.caption).foregroundStyle(theme.muted)
+                            }
+                            ForEach(item.candidates) { cand in
+                                Button(cand.name) { pickUnmatched(item, code: cand.code, kind: kind) }
+                                    .buttonStyle(.bordered)
+                            }
+                            Button("不是基金，忽略") { dropUnmatched(item, kind: kind) }
+                                .font(.caption).foregroundStyle(theme.muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func pickUnmatched(_ item: UnmatchedFund, code: String, kind: OCRKind) {
+        if kind == .holdings {
+            if let h = item.holding { holdingsResult.holdings[code] = h }
+            holdingsResult.unmatched.removeAll { $0.rawName == item.rawName }
+        } else {
+            if let p = item.plan { plansResult.plans[code] = p }
+            plansResult.unmatched.removeAll { $0.rawName == item.rawName }
+        }
+    }
+
+    private func dropUnmatched(_ item: UnmatchedFund, kind: OCRKind) {
+        if kind == .holdings {
+            holdingsResult.unmatched.removeAll { $0.rawName == item.rawName }
+        } else {
+            plansResult.unmatched.removeAll { $0.rawName == item.rawName }
         }
     }
 
@@ -416,6 +540,7 @@ struct ImportView: View {
                 Text("没截到的 \(missed.count) 只保持原样：\(missed.map { store.fund($0.code).name }.joined(separator: "、"))。")
                     .foregroundStyle(theme.muted)
             }
+            unmatchedSection(kind: .holdings)
             ForEach(existing, id: \.self) { code in calCard(code, isNew: false) }
             ForEach(new, id: \.self) { code in calCard(code, isNew: true) }
             HStack(spacing: 12) {
@@ -435,7 +560,18 @@ struct ImportView: View {
         let h = holdingsResult.holdings[code]
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text(store.fund(code).name).font(.headline)
+                Text(FundMatcher.shared.name(of: code) ?? store.fund(code).name)
+                    .font(.headline)
+                if h == nil {
+                    Text("仅计划，份额还没确认").font(.caption)
+                        .foregroundStyle(theme.muted)
+                } else if p == nil {
+                    Text("仅持仓，没有定投计划").font(.caption)
+                        .foregroundStyle(theme.muted)
+                }
+                if p?.state == "paused" {
+                    Text("计划已暂停").font(.caption).foregroundStyle(theme.amberText)
+                }
                 HStack(spacing: 18) {
                     fieldCell("金额", h?.amount.map { Fmt.money($0.value) })
                     fieldCell("收益", h?.profit.map { Fmt.smoney($0.value) },
@@ -474,25 +610,17 @@ struct ImportView: View {
         }
     }
 
-    /// 跨步锚点：计划步用持仓已认代码、补录用确认页全部代码，
-    /// 识别内部据此判断有没有吞整只并自动补认
-    private func expectedCodes(for kind: OCRKind) -> Set<String> {
-        if supplementKind != nil { return Set(confirmCodes) }
-        return kind == .plans ? Set(holdingsResult.holdings.keys)
-                              : Set(plansResult.plans.keys)
-    }
-
     private func handlePicked(_ items: [PhotosPickerItem], kind: OCRKind) async {
         busyText = "识别中…"
         defer { busyText = nil }
+        await store.ensureCatalog()   // 目录索引就绪再识别，匹配才有全量字典
         var images: [CGImage] = []
         var outcome: MediaOCR.Outcome?
         for item in items {
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }),
                let movie = try? await item.loadTransferable(type: MovieFile.self) {
                 let videoOutcome = await MediaOCR.recognizeVideo(
-                    url: movie.url, kind: kind,
-                    expectedCodes: expectedCodes(for: kind)) { text in
+                    url: movie.url, kind: kind) { text in
                         Task { @MainActor in busyText = text }
                     }
                 outcome = mergeOutcomes(outcome, videoOutcome)
@@ -503,8 +631,7 @@ struct ImportView: View {
         }
         if !images.isEmpty {
             let imageOutcome = await MediaOCR.recognizeImages(
-                images, kind: kind,
-                expectedCodes: expectedCodes(for: kind)) { text in
+                images, kind: kind) { text in
                     Task { @MainActor in busyText = text }
                 }
             outcome = mergeOutcomes(outcome, imageOutcome)
@@ -569,7 +696,13 @@ struct ImportView: View {
             for code in joinedNew {
                 guard let idx = store.user.holdings.firstIndex(where: { $0.code == code }),
                       let got = outcome.plans.plans[code] else { continue }
-                if let plan = got.plan { store.user.holdings[idx].plan = plan.value }
+                if let plan = got.plan {
+                    store.user.holdings[idx].plan = plan.value
+                    store.user.holdings[idx].planState =
+                        got.state ?? (plan.value > 0 ? "active" : "unknown")
+                    store.user.holdings[idx].planCycle =
+                        got.cycle ?? store.user.holdings[idx].planCycle ?? .unknown
+                }
                 if let periods = got.periods {
                     store.user.holdings[idx].periods = Int(periods.value)
                 }
@@ -619,25 +752,49 @@ struct ImportView: View {
     }
 
     // MARK: - 保存
+    /// 按 code 合并保存：本次导入的更新金额/计划，未导入的已有持仓保留，
+    /// 手动字段（备注/流水/首次导入日/手动周期）不丢。pending 带时间戳保存。
     private func saveFullImport(_ codes: [String]) {
-        store.user.holdings = codes.map { code in
-            var h = Holding(code: code)
-            h.amount = holdingsResult.holdings[code]?.amount?.value ?? 0
-            h.profit = holdingsResult.holdings[code]?.profit?.value ?? 0
-            h.cost = h.amount - h.profit
-            if let nav = store.fund(code).nav, nav > 0, h.amount > 0 {
-                h.shares = h.amount / nav
+        var byCode: [String: Holding] = [:]
+        for h in store.user.holdings { byCode[h.code] = h }
+        for code in codes {
+            var h = byCode[code] ?? Holding(code: code)
+            let gotH = holdingsResult.holdings[code]
+            let gotP = plansResult.plans[code]
+            if let gotH {
+                if let amount = gotH.amount { h.amount = amount.value }
+                if let profit = gotH.profit { h.profit = profit.value }
+                h.cost = h.amount - h.profit
+                if let nav = store.fund(code).nav, nav > 0, h.amount > 0 {
+                    h.shares = h.amount / nav
+                }
             }
-            h.firstSeenAt = store.user.holdings.first { $0.code == code }?.firstSeenAt
-                ?? String(ISO8601DateFormatter().string(from: Date()).prefix(10))
-            h.plan = plansResult.plans[code]?.plan?.value ?? 0
-            h.periods = plansResult.plans[code]?.periods.map { Int($0.value) }
-            h.cum = plansResult.plans[code]?.cum?.value
-            return h
+            if h.firstSeenAt == nil {
+                h.firstSeenAt = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+            }
+            h.nameSnapshot = FundMatcher.shared.name(of: code) ?? h.nameSnapshot
+            if let gotP {
+                if let plan = gotP.plan { h.plan = plan.value }
+                if let periods = gotP.periods { h.periods = Int(periods.value) }
+                if let cum = gotP.cum { h.cum = cum.value }
+                h.planCycle = chosenCycle(code, parsed: gotP.cycle)
+                h.planState = gotP.state ?? (h.plan > 0 ? "active" : h.planState)
+            } else if gotH != nil, byCode[code] == nil {
+                // 新导入的仅持仓：无计划是合法状态，不标 unknown 催补截
+                h.planState = "none"
+                h.planCycle = nil
+            }
+            byCode[code] = h
+        }
+        store.user.holdings = byCode.values.sorted { $0.amount > $1.amount }
+        if let pending = holdingsResult.pending {
+            store.user.pending = pending.value
+            store.user.pendingUpdatedAt = ISO8601DateFormatter().string(from: Date())
         }
         store.user.lastCalibratedAt = ISO8601DateFormatter().string(from: Date())
         store.saveUser()
         store.recordSnapshot()
+        store.refreshCustomWords()
         dismiss()
     }
 

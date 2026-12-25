@@ -63,11 +63,64 @@ struct SettingsView: View {
                             .foregroundStyle(notifDenied ? theme.red : theme.muted)
                             .listRowBackground(theme.card)
                     }
+                    Toggle("每日涨跌提醒", isOn: Binding(
+                        get: { store.user.dailyProfitAlertsEnabled },
+                        set: { on in
+                            store.user.dailyProfitAlertsEnabled = on
+                            store.saveUser()
+                            if on {
+                                Task {
+                                    await LimitAlert.requestAuthorizationIfNeeded()
+                                    notifDenied = await LimitAlert.authorizationStatus() == .denied
+                                }
+                                LimitAlert.scheduleNext()
+                                store.refreshDailyProfitNotification()
+                            } else {
+                                DailyProfitAlert.cancelAll()
+                            }
+                        }))
+                        .listRowBackground(theme.card)
+                    if store.user.dailyProfitAlertsEnabled {
+                        Toggle("通知隐藏金额", isOn: Binding(
+                            get: { store.user.dailyProfitHideAmount },
+                            set: { store.user.dailyProfitHideAmount = $0; store.saveUser() }))
+                            .listRowBackground(theme.card)
+                        Text("每晚约 21:40 发今日涨跌+总金额，标清净值日期和覆盖只数"
+                             + "（QDII 净值滞后）；同一批净值只发一次，数据过期不发旧数。"
+                             + "本地通知，持仓不出手机；系统调度可能延迟。")
+                            .font(.caption).foregroundStyle(theme.muted)
+                            .listRowBackground(theme.card)
+                    }
                     Toggle("灵动岛导入引导", isOn: Binding(
                         get: { store.user.importGuideEnabled },
                         set: { store.user.importGuideEnabled = $0; store.saveUser() }))
                         .listRowBackground(theme.card)
                     Text("导入时切到支付宝录屏，灵动岛上显示该滑什么。")
+                        .font(.caption).foregroundStyle(theme.muted)
+                        .listRowBackground(theme.card)
+                }
+
+                Section("市场页展示主题") {
+                    ForEach(store.availableThemes) { t in
+                        Toggle(t.name, isOn: Binding(
+                            get: { store.effectiveMarketThemes.contains(t.id) },
+                            set: { on in
+                                var chosen = Set(store.effectiveMarketThemes)
+                                if on { chosen.insert(t.id) } else { chosen.remove(t.id) }
+                                store.user.marketThemes =
+                                    MarketThemes.all.map(\.id).filter { chosen.contains($0) }
+                                store.saveUser()
+                            }))
+                            .listRowBackground(theme.card)
+                    }
+                    Button("恢复自动（纳指+持仓主题）") {
+                        store.user.marketThemes = nil
+                        store.saveUser()
+                    }
+                    .listRowBackground(theme.card)
+                    Text(store.user.marketThemes == nil
+                         ? "当前自动：默认纳指100，持仓有的主题自动加上。"
+                         : "当前手动勾选，不再随持仓自动加。")
                         .font(.caption).foregroundStyle(theme.muted)
                         .listRowBackground(theme.card)
                 }

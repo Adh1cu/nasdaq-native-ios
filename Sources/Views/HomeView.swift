@@ -26,7 +26,7 @@ struct HomeView: View {
                         }
                     }
                 } else {
-                    reconcileCard
+                    pendingSnapshotCard
                 }
                 chartCard(pal)
                 if let fg = store.limits?.fearGreed {
@@ -135,37 +135,49 @@ struct HomeView: View {
     private func commitPending() {
         let v = Double(pendingText.replacingOccurrences(of: ",", with: "")) ?? 0
         if v != store.user.pending {
-            store.user.pending = v
+            store.setPending(v)
             store.saveUser()
         }
     }
 
-    private var reconcileCard: some View {
+    /// 待确认快照：金额任何值都可能合法（扣款/确认逐只进行、时点随机），
+    /// 只展示金额+录入时间，过期标注可能已变，不做整数倍对账、不标红催重截。
+    private var pendingSnapshotCard: some View {
         GlassCard {
-            Group {
+            VStack(alignment: .leading, spacing: 6) {
                 if !store.missingPlan.isEmpty {
                     Label("\(store.missingPlan.count) 只计划没截全。补截计划页，已暂停的计划也要截。",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(theme.amberText)
-                } else {
-                    let actual = store.actualPerDay
-                    let days = actual > 0 ? store.user.pending / actual : 0
-                    let whole = actual > 0 && abs(days - days.rounded()) < 0.01 && days >= 1
-                    if whole {
-                        Label("对账相符", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(theme.green)
-                    } else {
-                        let off = actual > 0
-                            ? abs(store.user.pending - max(1, days.rounded()) * actual)
-                            : store.user.pending
-                        Label("对不上 \(Fmt.money(off))。重新截：①支付宝「基金」首页顶部（总金额+待确认）②「基金 → 持有」持仓列表，两张同一时间截。",
-                              systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(theme.red)
-                    }
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(theme.muted)
+                    Text(pendingSnapshotText)
+                        .foregroundStyle(theme.muted)
                 }
             }
             .font(.subheadline)
         }
+    }
+
+    private var pendingSnapshotText: String {
+        let pending = store.user.pending
+        guard let stamp = store.user.pendingUpdatedAt,
+              let date = ISO8601DateFormatter().date(from: stamp) else {
+            return pending > 0
+                ? "待确认 \(Fmt.money(pending))（录入时间未知，可能已变）"
+                : "待确认 ¥0.00"
+        }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "M月d日 HH:mm"
+        let when = fmt.string(from: date)
+        // 过了下一个扣款/确认窗口（约一天）就可能已变，只标注不报警
+        let stale = Date().timeIntervalSince(date) > 24 * 3600
+        return stale
+            ? "待确认 \(Fmt.money(pending)) · \(when) 录入，可能已变"
+            : "待确认 \(Fmt.money(pending)) · \(when) 录入"
     }
 
     private func chartCard(_ pal: Palette) -> some View {

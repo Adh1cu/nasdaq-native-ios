@@ -15,12 +15,12 @@ struct InvestView: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
-                            Text(Fmt.daily(store.actualPerDay))
+                            Text(Fmt.daily(store.todayDueTotal))
                                 .font(theme.displayFont(size: 42))
                                 .monospacedDigit()
                             Text("/日").foregroundStyle(theme.muted)
                         }
-                        Text("计划 \(Fmt.daily(store.plannedPerDay))/日")
+                        Text("折算日均 \(Fmt.daily(store.plannedDailyAverage))/日 · 每期共 \(Fmt.daily(store.perPeriodTotal))")
                             .foregroundStyle(theme.muted).monospacedDigit()
                     }
                 }
@@ -46,8 +46,8 @@ struct InvestView: View {
     }
 
     private var conclusion: String {
-        var parts = ["实际投入 \(Fmt.daily(store.actualPerDay))",
-                     "计划 \(Fmt.daily(store.plannedPerDay))"]
+        var parts = ["今日应扣 \(Fmt.daily(store.todayDueTotal))",
+                     "折算日均 \(Fmt.daily(store.plannedDailyAverage))"]
         if store.limitGap > 0 { parts.append("因限额未投 \(Fmt.daily(store.limitGap))") }
         if store.blockedGap > 0 { parts.append("因暂停未投 \(Fmt.daily(store.blockedGap))") }
         if !store.missingPlan.isEmpty { parts.append("\(store.missingPlan.count) 只计划没截到") }
@@ -57,8 +57,8 @@ struct InvestView: View {
     @ViewBuilder
     private func row(_ h: Holding) -> some View {
         let f = store.fund(h.code)
-        let today = store.deduct(h)
-        let planMissing = h.plan <= 0 && f.status == "open"
+        let today = store.todayDeduct(h) ?? 0
+        let planMissing = h.plan <= 0 && h.planState == "unknown" && f.status == "open"
         let over = f.cap != nil && f.cap!.isFinite && h.plan > 0 && f.cap! < h.plan
         let blocked = f.status != "open" && f.cap == nil
         HStack(alignment: .top, spacing: 12) {

@@ -29,6 +29,23 @@ struct HoldingsView: View {
                         }
                     }
                 }
+                // 记账入口：明确按钮进二级页，主界面仍以查看为主
+                GlassCard {
+                    HStack(spacing: 12) {
+                        NavigationLink { RecordTradeView() } label: {
+                            Label("记一笔", systemImage: "plus.circle.fill")
+                                .font(.headline)
+                        }
+                        .buttonStyle(AccentButtonStyle(theme: theme))
+                        NavigationLink { TradeListView() } label: {
+                            Label("流水", systemImage: "list.bullet")
+                        }
+                        NavigationLink { PlanEditListView() } label: {
+                            Label("定投计划", systemImage: "calendar")
+                        }
+                        Spacer()
+                    }
+                }
                 if rows.isEmpty {
                     GlassCard { Text("暂无持仓").foregroundStyle(theme.muted) }
                 } else {
