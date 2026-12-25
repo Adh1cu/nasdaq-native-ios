@@ -86,7 +86,7 @@ for sym in ["VNTranslationalImageRegistrationRequest", "selectKeyframes",
 chk("stitchLongImage" not in src, "旧单段拼接 stitchLongImage 须已移除")
 chk("seconds / 0.7" not in src, "视频抽帧仍是旧 0.7 秒稀疏间隔")
 # 折行基金名：全角归一化 + 折行拼接 + Vision 真实子框（只认国泰的根因修复）
-for sym in ["normalizeFundName", "boundingBox(for:", '"（"', '"）"']:
+for sym in ["matchFundLine", "boundingBox(for:", '"（"', '"）"']:
     chk(sym in src, f"折行基金名修复缺 {sym}")
 # dsh-my-funds(MIT) 容错表移植 P0
 for sym in ["repairSigns", '"．"', '"％"', "\\u{2212}", "n.v / 100"]:
@@ -110,7 +110,27 @@ chk("0.20)" in src and "bestErr > 0.04" in src, "拼接须裁吸顶 20% + 误差
 _imp = (root/"Sources/Views/ImportView.swift").read_text()
 chk(_imp.count("private func handlePicked") == 1 and _imp.count("struct ImportView") == 1,
     "ImportView 重复定义（handlePicked/struct 应各一份）")
-chk("expectedCodes" in src, "跨步锚点 expectedCodes 缺失")
+# 第 3 阶段 OCR 目录驱动重写（2026-12-25）：全市场字典匹配、未匹配点选、
+# 周期识别、删整数倍对账、持仓/计划各自完整性
+chk((root/"Resources/funds.json").exists(), "缺包内全市场字典 Resources/funds.json")
+for sym in ["FundMatcher", "UnmatchedFund", "parseCycle", "unmatchedSection",
+            "pendingSnapshotCard", "ensureCatalog", "chosenCycle"]:
+    chk(sym in src, f"目录驱动 OCR 缺 {sym}")
+chk("expectedCodes" not in src, "持仓/计划互为期望集 expectedCodes 须已移除")
+chk("对不上" not in (root/"Sources/Views/HomeView.swift").read_text(),
+    "主页整数倍对账卡须已删除")
+chk("OCRParser.companies" not in src and "unknownClass" not in src,
+    "17 公司写死/排除法须已移除")
+
+# 第 4 阶段（2026-12-25 全面完善）：手动记账/市场主题/每日涨跌本地通知
+chk((root/"Resources/themes.json").exists(), "缺包内主题分类 Resources/themes.json")
+for sym in ["RecordTradeView", "TradeListView", "PlanEditListView", "记一笔",
+            "addTrade", "confirmPendingTrades", "deleteTrade", "updatePlan",
+            "effectiveMarketThemes", "themeFunds", "searchFunds",
+            "DailyProfitAlert", "dailyProfitSummary", "lastDailyProfitKey",
+            "每日涨跌提醒", "市场页展示主题", "天天基金渠道"]:
+    chk(sym in src, f"第4阶段缺 {sym}")
+chk("Watch" not in src and "watchOS" not in src, "用户明确不要 Watch 版")
 
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
