@@ -131,6 +131,7 @@ final class AppStore: ObservableObject {
                 if base?.status == "failed" && r.status == "paused" { f.status = "failed" }
             }
             if let nav = r.nav, nav > 0 { f.nav = nav; f.navDate = r.navDate }
+            if let hist = r.navHistory, hist.count >= 2 { f.navHistory = hist }
         }
         if let ov = user.overrides[code] {
             if let s = ov.status { f.status = s }
@@ -181,6 +182,40 @@ final class AppStore: ObservableObject {
         guard let last = dates.last else { return nil }
         return "估算 · 净值 \(String(last.suffix(5)))"
     }
+    /// 每日收益（收益日历）：份额 × 当日净值涨跌，按净值日期聚合。
+    /// 份额缺失时用金额/最新净值推。历史净值来自 limits.json nav_history，
+    /// 没有历史的基金不计入（不编造）；返回升序 [(日期, 当日收益, 各只明细)]。
+    struct DayProfit: Identifiable {
+        var id: String { date }
+        var date: String
+        var total: Double
+        var byFund: [(code: String, profit: Double)]
+    }
+    var dailyProfits: [DayProfit] {
+        var byDate: [String: [String: Double]] = [:]
+        for h in user.holdings {
+            let f = fund(h.code)
+            guard let hist = f.navHistory, hist.count >= 2 else { continue }
+            let shares: Double
+            if let sh = h.shares, sh > 0 { shares = sh }
+            else if let nav = f.nav, nav > 0, h.amount > 0 { shares = h.amount / nav }
+            else { continue }
+            for i in 1..<hist.count {
+                let gain = shares * (hist[i].nav - hist[i - 1].nav)
+                byDate[hist[i].date, default: [:]][h.code, default: 0] += gain
+            }
+        }
+        return byDate.keys.sorted().map { date in
+            let funds = byDate[date] ?? [:]
+            return DayProfit(date: date,
+                             total: funds.values.reduce(0, +),
+                             byFund: funds.map { (code: $0.key, profit: $0.value) }
+                                 .sorted { abs($0.profit) > abs($1.profit) })
+        }
+    }
+    /// 昨日收益：最近一个有净值的交易日（QDII 净值滞后，日期一并给 UI 标注）
+    var yesterdayProfit: DayProfit? { dailyProfits.last }
+
     /// 备选池：未持有，可申购在前、年费率升序
     var backupFunds: [Fund] {
         let held = Set(user.holdings.map(\.code))

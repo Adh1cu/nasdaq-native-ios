@@ -33,6 +33,9 @@ struct ParseResult {
     var plans: [String: ParsedPlan] = [:]
     var pending: ParsedField?
     var total: ParsedField?
+    /// 计划页页眉锚点：进行中(N)+已暂停(M)。计划没有总金额可对账，
+    /// 整只被拼接吞掉且其余字段干净时，靠它才知道少了（2026-12-25 鲁棒性）
+    var expectedPlans: Int?
     var isEmpty: Bool { holdings.isEmpty && plans.isEmpty }
 }
 
@@ -314,7 +317,13 @@ enum OCRParser {
                     res.total = field(v, Double(line.conf))
                 }
             }
-            if res.total == nil {
+            // 最大数兜底只许在含页眉的行路跑：普通切片/关键帧顶部最大数
+            // 往往是某只基金金额，拿它当总金额会污染投票（本地三段持仓全中招）
+            let hasHeader = lines.contains {
+                $0.text.contains("待确认") || $0.text.contains("总金额")
+                    || $0.text.contains("总资产")
+            }
+            if res.total == nil, hasHeader {
                 var best: ParsedField?
                 for line in lines where line.yc <= 0.35 {
                     for n in lineNumbers(line, minX: 0.15) where n.v > 1000 {
@@ -326,24 +335,40 @@ enum OCRParser {
         } else {
             for (idx, a) in anchors.enumerated() {
                 let end = idx + 1 < anchors.count ? anchors[idx + 1].line : lines.count
-                let block = lines[a.line..<end].map(\.text).joined(separator: "|")
-                let confs = lines[a.line..<end].map(\.conf)
-                let bc = confs.isEmpty ? 60.0
-                    : Double(confs.reduce(0, +)) / Double(confs.count)
+                let blockLines = Array(lines[a.line..<end])
+                let block = blockLines.map(\.text).joined(separator: "|")
+                // 置信度按命中行取，不整卡平均（付款方式/日期/走势图等
+                // 垃圾行会稀释，最后一卡最容易跌破阈值误标低置信）
+                func lineConf(_ keys: [String]) -> Double {
+                    for l in blockLines where keys.contains(where: { l.text.contains($0) }) {
+                        return Double(l.conf)
+                    }
+                    return 60.0
+                }
                 var p = ParsedPlan()
                 if let g = regexGroups(block, "[已己]投(\\d+)期")?.first, let v = Double(g) {
-                    p.periods = field(v, bc)
+                    p.periods = field(v, lineConf(["期"]))
                 }
                 if let g = regexGroups(block, "[累票际野肢标][计守]定[投授]([\\d,]+\\.\\d{2})")?.first,
                    let v = Double(g.replacingOccurrences(of: ",", with: "")) {
-                    p.cum = field(v, bc)
+                    p.cum = field(v, lineConf(["累计", "定投"]))
                 }
                 let planText = regexGroups(block, "买[入人闪信和]金[额寅]([\\d,]+\\.\\d{2})")?.first
                     ?? regexGroups(block, "每日定投转入([\\d,]+\\.\\d{2})")?.first
                 if let g = planText, let v = Double(g.replacingOccurrences(of: ",", with: "")) {
-                    p.plan = field(v, bc)
+                    p.plan = field(v, lineConf(["买入金额", "每日定投"]))
                 }
                 res.plans[a.code] = p
+            }
+            // 页眉计数锚点：进行中(8) 已暂停(1) → 应有 9 只计划
+            for line in lines {
+                let active = regexGroups(line.text, "进行中[\\(]?(\\d+)[\\)]")?.first
+                let paused = regexGroups(line.text, "已暂停[\\(]?(\\d+)[\\)]")?.first
+                if active != nil || paused != nil {
+                    res.expectedPlans = (active.flatMap { Int($0) } ?? 0)
+                        + (paused.flatMap { Int($0) } ?? 0)
+                    break
+                }
             }
         }
         return res
@@ -377,8 +402,17 @@ enum OCRParser {
         } else if top.votes == 1, cs.count > 1 {
             f.flag = "warn"; f.why = "仅一路识别到，请核对"
         }
-        if top.conf < 55, f.flag.isEmpty {
+        // 多路一致本身就是证据，置信低不标；只有单路命中才标低置信
+        if top.conf < 55, top.votes == 1, f.flag.isEmpty {
             f.flag = "warn"; f.why = "识别置信度低，请核对"
+        }
+        // 保留胜出候选的颜色修正痕迹（符号按颜色修正过要让用户核对）
+        if f.flag.isEmpty,
+           let marked = cs.first(where: {
+               Int(($0.value * 100).rounded()) == Int((top.v * 100).rounded())
+                   && !$0.flag.isEmpty
+           }) {
+            f.flag = marked.flag; f.why = marked.why
         }
         return f
     }
@@ -391,19 +425,33 @@ enum OCRParser {
             codes.formUnion(r.plans.keys)
         }
         for code in codes {
+            // 全字段皆空的条目是份额类误认的幻影（如华安A截断认成华安C），
+            // 留着会进补截名单让用户补一只不存在的基金；真缺整只由
+            // 合计/计数锚点兜底发现，不靠幻影条目
             if kind == .holdings {
-                out.holdings[code] = ParsedHolding(
+                let h = ParsedHolding(
                     amount: vote(results.map { $0.holdings[code]?.amount }),
                     profit: vote(results.map { $0.holdings[code]?.profit }))
+                if h.amount != nil || h.profit != nil { out.holdings[code] = h }
             } else {
-                out.plans[code] = ParsedPlan(
+                let pl = ParsedPlan(
                     plan: vote(results.map { $0.plans[code]?.plan }),
                     periods: vote(results.map { $0.plans[code]?.periods }),
                     cum: vote(results.map { $0.plans[code]?.cum }))
+                if pl.plan != nil || pl.periods != nil || pl.cum != nil {
+                    out.plans[code] = pl
+                }
             }
         }
         out.pending = vote(results.map(\.pending))
         out.total = vote(results.map(\.total))
+        // 计数锚点取众数：单路把已暂停(1)读成(0)不污染
+        let counts = results.compactMap(\.expectedPlans)
+        if !counts.isEmpty {
+            var freq: [Int: Int] = [:]
+            for c in counts { freq[c, default: 0] += 1 }
+            out.expectedPlans = freq.max { $0.value < $1.value }?.key
+        }
         validate(&out, kind: kind)
         return out
     }
@@ -412,11 +460,11 @@ enum OCRParser {
         if kind == .holdings {
             let sum = out.holdings.values.reduce(0.0) { $0 + ($1.amount?.value ?? 0) }
             if let total = out.total, sum > total.value * 1.01 {
-                for code in out.holdings.keys where out.holdings[code]?.amount != nil {
-                    out.holdings[code]?.amount?.flag = "bad"
-                    out.holdings[code]?.amount?.why =
-                        "持仓合计 \(trimNum(sum)) 超过总资产 \(trimNum(total.value))，必有误认"
-                }
+                // 合计超总金额：多半 total 本身误认（基金金额冒充），
+                // 只标 total 判坏触发补认，不连坐所有金额
+                out.total?.flag = "bad"
+                out.total?.why =
+                    "持仓合计 \(trimNum(sum)) 超过总资产 \(trimNum(total.value))，总金额疑似误认"
             }
             for code in out.holdings.keys {
                 if let amt = out.holdings[code]?.amount, amt.value <= 0 {

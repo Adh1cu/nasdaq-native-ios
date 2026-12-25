@@ -4,14 +4,18 @@ import AVFoundation
 import CoreImage
 import UIKit
 
-/// 媒体识别：截图走 Vision 两路（原图 + 对比增强）投票。
+/// 媒体识别：截图走 Vision 两路（原图 + 对比增强）投票，认不全再加放大路。
 /// 视频先拼长图后识别（参考 ScrollCap 的 Vision 配准拼接思路，MIT）：
 /// 密集抽帧（约每 0.25 秒一帧的缩略图）→ 帧差去重 + 清晰度过滤选关键帧
 /// → 丢弃尾部控制中心等场景突变帧 → VNTranslationalImageRegistrationRequest
 /// 对齐关键帧拼成长图（对不上的帧另起一段，如切到已暂停页签）
-/// → 长图切片 OCR 为主路（另加第一关键帧整帧覆盖页眉总金额/待确认）；
-/// 只有拼接失败或认不全（有基金缺字段/字段判坏）时才补认关键帧：
-/// 先隔帧补认，仍不全再补剩余帧。正常手速滑动不要求用户放慢。
+/// → 长图切片 OCR 为主路（另加第一关键帧整帧覆盖页眉总金额/待确认）。
+/// 鲁棒性分级兜底（2026-12-25 扰动验证：变速/裁剪/加噪/模糊/掐头）：
+/// 认不全（缺字段/warn/bad/持仓合计与总金额对不上/计划数少于页眉计数）
+/// 或无锚点（总金额/计划计数没读到，无法证明没吞整只）时逐级补认——
+/// 隔帧关键帧 → 剩余关键帧 → 对比增强路 → 未选探针帧 → 探针错位帧；
+/// 每级每 4 路查一次，干净且有锚点就停。正常手速不要求用户放慢，
+/// 主路干净时零补认保速度，兜底只在本来就要报错时才花时间。
 /// 收益符号逐路用该路图片的像素颜色校验（红=正、绿=负）。
 enum MediaOCR {
 
@@ -23,6 +27,7 @@ enum MediaOCR {
 
     /// 识别一组图片；kind 决定按持仓还是计划解析，both 时两类都解析
     static func recognizeImages(_ images: [CGImage], kind: OCRKind?,
+                                expectedCodes: Set<String> = [],
                                 progress: @escaping (String) -> Void) async -> Outcome {
         var holdingPasses: [ParseResult] = []
         var planPasses: [ParseResult] = []
@@ -45,15 +50,56 @@ enum MediaOCR {
                 }
             }
         }
-        return Outcome(
-            holdings: OCRParser.merge(holdingPasses, kind: .holdings),
-            plans: OCRParser.merge(planPasses, kind: .plans),
-            framesUsed: images.count)
+        func merged() -> Outcome {
+            Outcome(holdings: OCRParser.merge(holdingPasses, kind: .holdings),
+                    plans: OCRParser.merge(planPasses, kind: .plans),
+                    framesUsed: images.count)
+        }
+        // 截图兜底：认不全或无锚点再跑放大路（小字/糊图时 Vision 更稳）
+        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes) || unanchored(merged(), kind: kind) {
+            for (i, image) in images.enumerated() {
+                progress(images.count > 1 ? "放大补认第 \(i + 1)/\(images.count) 张…" : "放大补认…")
+                guard let big = upscaled(image) else { continue }
+                let words = await visionWords(big)
+                if kind == nil || kind == .holdings {
+                    var pass = OCRParser.parsePass(words: words, kind: .holdings)
+                    if kind != .plans {
+                        var one = [pass]
+                        colorSignCheck(passes: &one, image: image)
+                        pass = one[0]
+                    }
+                    holdingPasses.append(pass)
+                }
+                if kind == nil || kind == .plans {
+                    planPasses.append(OCRParser.parsePass(words: words, kind: .plans))
+                }
+                if !incomplete(merged(), kind: kind, expectedCodes: expectedCodes),
+                   !unanchored(merged(), kind: kind) { break }
+            }
+        }
+        return merged()
+    }
+
+    /// 放大 1.6 倍（宽度封顶 2400 防内存爆）
+    private static func upscaled(_ image: CGImage) -> CGImage? {
+        let scale = min(1.6, 2400.0 / Double(max(1, image.width)))
+        guard scale > 1.05 else { return nil }
+        let width = Int(Double(image.width) * scale)
+        let height = Int(Double(image.height) * scale)
+        guard let ctx = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 
     // MARK: - 视频：密集抽帧 → 关键帧 → 先拼长图 → 切片 OCR（主路）
 
     static func recognizeVideo(url: URL, kind: OCRKind?,
+                               expectedCodes: Set<String> = [],
                                progress: @escaping (String) -> Void) async -> Outcome {
         progress("抽帧中…")
         let probes = await extractProbes(url: url)
@@ -115,40 +161,97 @@ enum MediaOCR {
             }
         }
 
-        // 兜底：拼接失败或认不全才补认关键帧。先隔帧补认（每张卡在多个
-        // 关键帧里出现，隔帧足够覆盖），仍不全再补剩余帧，不差于逐帧全认。
-        if keyframes.count > 1, !stitched || needsFallback(merged(), kind: kind) {
-            let even = stride(from: 2, to: keyframes.count, by: 2).map { $0 }
-            for (n, i) in even.enumerated() {
-                progress("补认关键帧 \(n + 1)/\(even.count)…")
-                addPass(await visionWords(keyframes[i]), image: keyframes[i])
+        // 分级兜底：每级每 4 路查一次，干净且有锚点就停，不白跑。
+        // 无锚点（页眉被掐头/没读到）只强制关键帧全覆盖（even+odd），
+        // 更深层只认硬不全——否则锚点永远缺失时会把所有层跑满白等。
+        func clean() -> Bool {
+            !incomplete(merged(), kind: kind, expectedCodes: expectedCodes) && !unanchored(merged(), kind: kind)
+        }
+        func runTier(_ images: [CGImage], _ label: String,
+                     enhanced: Bool = false) async {
+            var added = 0
+            for (n, image) in images.enumerated() {
+                progress("\(label) \(n + 1)/\(images.count)…")
+                let target = enhanced ? (contrastEnhanced(image) ?? image) : image
+                addPass(await visionWords(target), image: image)
+                added += 1
+                if added % 4 == 0, clean() { break }
             }
-            if needsFallback(merged(), kind: kind) {
-                let odd = stride(from: 1, to: keyframes.count, by: 2).map { $0 }
-                for (n, i) in odd.enumerated() {
-                    progress("补认关键帧 \(n + 1)/\(odd.count)…")
-                    addPass(await visionWords(keyframes[i]), image: keyframes[i])
-                }
+        }
+        if keyframes.count > 1,
+           !stitched || incomplete(merged(), kind: kind, expectedCodes: expectedCodes)
+               || unanchored(merged(), kind: kind) {
+            let even = stride(from: 2, to: keyframes.count, by: 2).map { keyframes[$0] }
+            await runTier(even, "补认关键帧")
+        }
+        if keyframes.count > 1, !clean() {
+            let odd = stride(from: 1, to: keyframes.count, by: 2).map { keyframes[$0] }
+            await runTier(odd, "补认关键帧")
+        }
+        // 对比增强路：加噪/模糊/低对比时原图路读错，增强路常能读对
+        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes) {
+            await runTier(keyframes, "增强补认", enhanced: true)
+        }
+        // 加密探针帧：关键帧选择跳过的帧（快滑时某张卡只在这些帧里完整）
+        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes) {
+            let keySet = Set(keyIndices)
+            let rest = probes.indices.filter { !keySet.contains($0) }
+                .sorted { probes[$0].sharpness > probes[$1].sharpness }
+                .prefix(24)
+            let dense = await extractFrames(
+                url: url, times: rest.map { probes[$0].time },
+                maxSize: CGSize(width: 1206, height: 2622)).map { $0.image }
+            if !dense.isEmpty { await runTier(dense, "加密补认") }
+        }
+        // 错位帧：探针时间中点再抽（2 倍速滑时卡片可能整张落在探针缝里）
+        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes), probes.count > 1 {
+            var mids = zip(probes, probes.dropFirst()).map { ($0.time + $1.time) / 2 }
+            if mids.count > 16 {
+                let step = Double(mids.count - 1) / 15.0
+                mids = (0..<16).map { mids[Int((Double($0) * step).rounded())] }
             }
+            let offset = await extractFrames(
+                url: url, times: mids,
+                maxSize: CGSize(width: 1206, height: 2622)).map { $0.image }
+            if !offset.isEmpty { await runTier(offset, "错位补认") }
         }
 
         return merged()
     }
 
-    /// 认不全判定：没认出基金，或有基金缺核心字段，或字段被校验判坏。
-    /// 只看已认出的基金是否完整——预期总数未知，缺整只基金靠补截引导兜底。
-    private static func needsFallback(_ outcome: Outcome, kind: OCRKind?) -> Bool {
+    /// 硬不全判定：缺字段/warn/bad 任一即补认；持仓另查合计与总金额
+    /// （合计偏小=拼接吞了整只，只查已认出基金的字段会对缺整只全盲，
+    /// 真机完整视频只认 6 只且不自救的根因）；计划另查只数与页眉计数
+    /// 锚点（进行中+已暂停，整只被吞且其余干净时靠它发现）。
+    /// 合计容差 0.5%：金额与总金额同为分币精确值，实测合计与总金额
+    /// 严丝合缝，1% 会放过占比小的整只缺失。
+    private static func incomplete(_ outcome: Outcome, kind: OCRKind?,
+                                   expectedCodes: Set<String> = []) -> Bool {
         // kind 未指定时两类都认，任一类认全即不兜底
         if kind == nil {
-            return needsFallback(outcome, kind: .holdings)
-                && needsFallback(outcome, kind: .plans)
+            return incomplete(outcome, kind: .holdings, expectedCodes: expectedCodes)
+                && incomplete(outcome, kind: .plans, expectedCodes: expectedCodes)
         }
+        // 跨步锚点：上一步已认出的代码这一步必须齐（计划页计数锚点
+        // 把已暂停(1)读成(0)时，靠持仓的 9 只代码才发现吞了暂停计划）
+        let gotCodes = kind == .holdings
+            ? Set(outcome.holdings.holdings.keys) : Set(outcome.plans.plans.keys)
+        if !expectedCodes.isSubset(of: gotCodes) { return true }
         if kind == .holdings {
             let hs = outcome.holdings.holdings
             if hs.isEmpty { return true }
             for h in hs.values {
                 guard let amount = h.amount, let profit = h.profit else { return true }
-                if amount.flag == "bad" || profit.flag == "bad" { return true }
+                if amount.flag != "" { return true }
+                // 颜色修正的 warn 是确定性结论，补认多少路都清不掉，不触发
+                if profit.flag != "", !profit.why.contains("颜色") { return true }
+            }
+            // total 缺失只算无锚点（强制关键帧全覆盖），不算硬不全，
+            // 否则掐头视频会把深层兜底全跑满；total 判坏/合计对不上才硬补
+            if let total = outcome.holdings.total {
+                if total.flag == "bad" || total.value <= 0 { return true }
+                let sum = hs.values.reduce(0.0) { $0 + ($1.amount?.value ?? 0) }
+                if abs(sum - total.value) > total.value * 0.005 { return true }
             }
         }
         if kind == .plans {
@@ -157,11 +260,25 @@ enum MediaOCR {
             for p in ps.values {
                 guard let plan = p.plan, let periods = p.periods,
                       let cum = p.cum else { return true }
-                if plan.flag == "bad" || periods.flag == "bad"
-                    || cum.flag == "bad" { return true }
+                if plan.flag != "" || periods.flag != ""
+                    || cum.flag != "" { return true }
             }
+            // 只数少于页眉计数=吞了整只；多于计数多半锚点误读，不触发
+            if let expected = outcome.plans.expectedPlans,
+               ps.count < expected { return true }
         }
         return false
+    }
+
+    /// 无锚点：总金额/计划计数没读到，字段再干净也证明不了没吞整只。
+    /// 只强制关键帧全覆盖补认，不进更深层（锚点缺失时深层永远停不下）。
+    private static func unanchored(_ outcome: Outcome, kind: OCRKind?) -> Bool {
+        if kind == nil {
+            return unanchored(outcome, kind: .holdings)
+                && unanchored(outcome, kind: .plans)
+        }
+        if kind == .holdings { return outcome.holdings.total == nil }
+        return outcome.plans.expectedPlans == nil
     }
 
     /// 丢弃尾部场景突变帧：停录屏时滑出的控制中心与支付宝页帧差巨大、
@@ -348,8 +465,9 @@ enum MediaOCR {
 
     /// 内容滚动了多少像素（向上滚为正）。Vision 配准给位移量，
     /// 再用重叠区像素差校验方向并逐行微调；配准不可用/误差大时退行剖面搜索。
-    /// 误差阈值 0.06：计划页卡片版式周期重复，旧阈值 0.05 会贴线拒掉
-    /// 正确拼接（本地录屏误差多在 0.050–0.059），0.08 又会假匹配重复卡。
+    /// 误差阈值 0.04：裁掉吸顶栏后真拼接误差 ≤0.03、误拼 ≥0.048，
+    /// 分界清晰（2026-12-25 本地 4 段视频实测）；旧 0.06 是吸顶栏
+    /// 没裁干净时贴线放行正确拼接的妥协，也放行了吞行假匹配。
     /// dy 为 nil 表示对不上；rawDy/err 供调用方区分小位移与场景切换。
     private static func scrollOffset(reference: CGImage, target: CGImage)
         async -> (dy: Int?, rawDy: Int, err: Double) {
@@ -374,7 +492,7 @@ enum MediaOCR {
                 if err < bestErr { bestErr = err; bestRows = cand }
             }
         }
-        if bestRows == nil || bestErr > 0.06 {
+        if bestRows == nil || bestErr > 0.04 {
             // 行剖面全搜索兜底：粗搜步长 4 行，再逐行微调
             bestErr = Double.greatestFiniteMagnitude
             bestRows = nil
@@ -392,7 +510,7 @@ enum MediaOCR {
         guard let rows = bestRows else { return (nil, 0, 1) }
         let rawDy = Int((Double(rows) / Double(gridH) * Double(reference.height)).rounded())
         // 反向滚动（往回滑）不拼接；误差超阈值视为对不上
-        if bestErr > 0.06 || backwardError(rows) < bestErr - 0.01 {
+        if bestErr > 0.04 || backwardError(rows) < bestErr - 0.01 {
             return (nil, rawDy, bestErr)
         }
         return (min(rawDy, Int(Double(reference.height) * 0.92)), rawDy, bestErr)
@@ -445,11 +563,14 @@ enum MediaOCR {
 
     // MARK: - 图像小工具
 
-    /// 内容区裁剪：去掉顶部固定栏（约 12%）和底部导航（约 10%），
-    /// 固定元素会让配准误判为没滚动；页眉信息由第一关键帧整帧 OCR 覆盖
+    /// 内容区裁剪：去掉顶部固定栏+吸顶栏（约 20%）和底部导航（约 10%）。
+    /// 只裁 12% 时「我的持有/全部」吸顶栏留在内容区不动，给小位移提供
+    /// 强别名，dy 被低估 1–2 个行周期、长图吞行（2026-12-25 本地实证：
+    /// 裁 20% 后丢行视频长图恢复完整、拼接误差 0.045→0.024）；
+    /// 页眉信息由第一关键帧整帧 OCR 覆盖
     private static func contentCrop(_ image: CGImage) -> CGImage? {
-        let top = Int(Double(image.height) * 0.12)
-        let height = Int(Double(image.height) * 0.78)
+        let top = Int(Double(image.height) * 0.20)
+        let height = Int(Double(image.height) * 0.70)
         guard height > 0 else { return nil }
         return image.cropping(to: CGRect(x: 0, y: top, width: image.width, height: height))
     }
