@@ -18,6 +18,9 @@ import UIKit
 /// 主路干净时零补认保速度，兜底只在本来就要报错时才花时间。
 /// 收益符号逐路用该路图片的像素颜色校验（红=正、绿=负）。
 enum MediaOCR {
+    /// Vision customWords：AppStore 按持仓动态注入（基础词+持仓全名+主题词，
+    /// 封顶约 80）。不能塞 3 万只目录：拖慢识别且稀释纠偏权重。
+    static var customWords: [String] = OCRParser.baseCustomWords
 
     struct Outcome {
         var holdings: ParseResult
@@ -27,7 +30,6 @@ enum MediaOCR {
 
     /// 识别一组图片；kind 决定按持仓还是计划解析，both 时两类都解析
     static func recognizeImages(_ images: [CGImage], kind: OCRKind?,
-                                expectedCodes: Set<String> = [],
                                 progress: @escaping (String) -> Void) async -> Outcome {
         var holdingPasses: [ParseResult] = []
         var planPasses: [ParseResult] = []
@@ -56,7 +58,7 @@ enum MediaOCR {
                     framesUsed: images.count)
         }
         // 截图兜底：认不全或无锚点再跑放大路（小字/糊图时 Vision 更稳）
-        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes) || unanchored(merged(), kind: kind) {
+        if incomplete(merged(), kind: kind) || unanchored(merged(), kind: kind) {
             for (i, image) in images.enumerated() {
                 progress(images.count > 1 ? "放大补认第 \(i + 1)/\(images.count) 张…" : "放大补认…")
                 guard let big = upscaled(image) else { continue }
@@ -73,7 +75,7 @@ enum MediaOCR {
                 if kind == nil || kind == .plans {
                     planPasses.append(OCRParser.parsePass(words: words, kind: .plans))
                 }
-                if !incomplete(merged(), kind: kind, expectedCodes: expectedCodes),
+                if !incomplete(merged(), kind: kind),
                    !unanchored(merged(), kind: kind) { break }
             }
         }
@@ -99,7 +101,6 @@ enum MediaOCR {
     // MARK: - 视频：密集抽帧 → 关键帧 → 先拼长图 → 切片 OCR（主路）
 
     static func recognizeVideo(url: URL, kind: OCRKind?,
-                               expectedCodes: Set<String> = [],
                                progress: @escaping (String) -> Void) async -> Outcome {
         progress("抽帧中…")
         let probes = await extractProbes(url: url)
@@ -165,7 +166,7 @@ enum MediaOCR {
         // 无锚点（页眉被掐头/没读到）只强制关键帧全覆盖（even+odd），
         // 更深层只认硬不全——否则锚点永远缺失时会把所有层跑满白等。
         func clean() -> Bool {
-            !incomplete(merged(), kind: kind, expectedCodes: expectedCodes) && !unanchored(merged(), kind: kind)
+            !incomplete(merged(), kind: kind) && !unanchored(merged(), kind: kind)
         }
         func runTier(_ images: [CGImage], _ label: String,
                      enhanced: Bool = false) async {
@@ -179,7 +180,7 @@ enum MediaOCR {
             }
         }
         if keyframes.count > 1,
-           !stitched || incomplete(merged(), kind: kind, expectedCodes: expectedCodes)
+           !stitched || incomplete(merged(), kind: kind)
                || unanchored(merged(), kind: kind) {
             let even = stride(from: 2, to: keyframes.count, by: 2).map { keyframes[$0] }
             await runTier(even, "补认关键帧")
@@ -189,11 +190,11 @@ enum MediaOCR {
             await runTier(odd, "补认关键帧")
         }
         // 对比增强路：加噪/模糊/低对比时原图路读错，增强路常能读对
-        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes) {
+        if incomplete(merged(), kind: kind) {
             await runTier(keyframes, "增强补认", enhanced: true)
         }
         // 加密探针帧：关键帧选择跳过的帧（快滑时某张卡只在这些帧里完整）
-        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes) {
+        if incomplete(merged(), kind: kind) {
             let keySet = Set(keyIndices)
             let rest = probes.indices.filter { !keySet.contains($0) }
                 .sorted { probes[$0].sharpness > probes[$1].sharpness }
@@ -204,7 +205,7 @@ enum MediaOCR {
             if !dense.isEmpty { await runTier(dense, "加密补认") }
         }
         // 错位帧：探针时间中点再抽（2 倍速滑时卡片可能整张落在探针缝里）
-        if incomplete(merged(), kind: kind, expectedCodes: expectedCodes), probes.count > 1 {
+        if incomplete(merged(), kind: kind), probes.count > 1 {
             var mids = zip(probes, probes.dropFirst()).map { ($0.time + $1.time) / 2 }
             if mids.count > 16 {
                 let step = Double(mids.count - 1) / 15.0
@@ -219,53 +220,45 @@ enum MediaOCR {
         return merged()
     }
 
-    /// 硬不全判定：缺字段/warn/bad 任一即补认；持仓另查合计与总金额
-    /// （合计偏小=拼接吞了整只，只查已认出基金的字段会对缺整只全盲，
-    /// 真机完整视频只认 6 只且不自救的根因）；计划另查只数与页眉计数
-    /// 锚点（进行中+已暂停，整只被吞且其余干净时靠它发现）。
-    /// 合计容差 0.5%：金额与总金额同为分币精确值，实测合计与总金额
-    /// 严丝合缝，1% 会放过占比小的整只缺失。
-    private static func incomplete(_ outcome: Outcome, kind: OCRKind?,
-                                   expectedCodes: Set<String> = []) -> Bool {
-        // kind 未指定时两类都认，任一类认全即不兜底
+    /// 硬不全判定（持仓/计划各自完整性，互不为期望集）：
+    /// 仅持仓（无定投）/仅计划（新建未确认份额）都是合法状态，不触发补认。
+    /// 持仓：金额/收益缺失或判坏、合计与总金额对不上（含未匹配行金额）；
+    /// 计划：条目全空字段、金额判坏、只数少于页眉计数。
+    /// 新计划（期数 0/无累计）、暂停计划、周期计划不要求三字段全有；
+    /// 周期没认出不补认（确认页让用户选），warn 不补认（值还在）。
+    private static func incomplete(_ outcome: Outcome, kind: OCRKind?) -> Bool {
         if kind == nil {
-            return incomplete(outcome, kind: .holdings, expectedCodes: expectedCodes)
-                && incomplete(outcome, kind: .plans, expectedCodes: expectedCodes)
+            return incomplete(outcome, kind: .holdings)
+                && incomplete(outcome, kind: .plans)
         }
-        // 跨步锚点：上一步已认出的代码这一步必须齐（计划页计数锚点
-        // 把已暂停(1)读成(0)时，靠持仓的 9 只代码才发现吞了暂停计划）
-        let gotCodes = kind == .holdings
-            ? Set(outcome.holdings.holdings.keys) : Set(outcome.plans.plans.keys)
-        if !expectedCodes.isSubset(of: gotCodes) { return true }
         if kind == .holdings {
             let hs = outcome.holdings.holdings
-            if hs.isEmpty { return true }
+            if hs.isEmpty && outcome.holdings.unmatched.isEmpty { return true }
             for h in hs.values {
                 guard let amount = h.amount, let profit = h.profit else { return true }
                 if amount.flag != "" { return true }
                 // 颜色修正的 warn 是确定性结论，补认多少路都清不掉，不触发
                 if profit.flag != "", !profit.why.contains("颜色") { return true }
             }
-            // total 缺失只算无锚点（强制关键帧全覆盖），不算硬不全，
-            // 否则掐头视频会把深层兜底全跑满；total 判坏/合计对不上才硬补
             if let total = outcome.holdings.total {
                 if total.flag == "bad" || total.value <= 0 { return true }
                 let sum = hs.values.reduce(0.0) { $0 + ($1.amount?.value ?? 0) }
+                    + outcome.holdings.unmatched.reduce(0.0) {
+                        $0 + ($1.holding?.amount?.value ?? 0) }
                 if abs(sum - total.value) > total.value * 0.005 { return true }
             }
         }
         if kind == .plans {
             let ps = outcome.plans.plans
-            if ps.isEmpty { return true }
+            if ps.isEmpty && outcome.plans.unmatched.isEmpty { return true }
             for p in ps.values {
-                guard let plan = p.plan, let periods = p.periods,
-                      let cum = p.cum else { return true }
-                if plan.flag != "" || periods.flag != ""
-                    || cum.flag != "" { return true }
+                if p.plan == nil && p.periods == nil && p.cum == nil { return true }
+                if p.plan?.flag == "bad" { return true }
             }
-            // 只数少于页眉计数=吞了整只；多于计数多半锚点误读，不触发
-            if let expected = outcome.plans.expectedPlans,
-               ps.count < expected { return true }
+            let got = ps.count + outcome.plans.unmatched.count
+            if let expected = outcome.plans.expectedPlans, got < expected {
+                return true
+            }
         }
         return false
     }
@@ -674,8 +667,7 @@ enum MediaOCR {
                 request.recognitionLevel = .accurate
                 request.recognitionLanguages = ["zh-Hans", "en-US"]
                 request.usesLanguageCorrection = false
-                request.customWords = ["纳斯达克", "QDII", "定投", "累计定投", "买入金额",
-                                       "已投", "买入待确认", "总金额"] + OCRParser.companies
+                request.customWords = MediaOCR.customWords
                 let handler = VNImageRequestHandler(cgImage: image, options: [:])
                 do {
                     try handler.perform([request])

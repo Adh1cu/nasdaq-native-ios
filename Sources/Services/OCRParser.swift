@@ -26,7 +26,21 @@ struct ParsedField {
 }
 
 struct ParsedHolding { var amount: ParsedField?; var profit: ParsedField? }
-struct ParsedPlan { var plan: ParsedField?; var periods: ParsedField?; var cum: ParsedField? }
+struct ParsedPlan {
+    var plan: ParsedField?; var periods: ParsedField?; var cum: ParsedField?
+    var cycle: PlanCycle?      // 周期文本认出的；nil=没认出，确认页让用户选，不默认每日
+    var state: String?         // active / paused（计划块里读到已暂停）
+}
+
+/// 没认准的基金行：保留原文 + 候选 + 该行字段，确认页让用户点选，
+/// 不静默消失、不猜代码。用户点选后字段并入对应代码。
+struct UnmatchedFund: Identifiable {
+    var id: String { rawName }
+    var rawName: String
+    var candidates: [FundCandidate] = []
+    var holding: ParsedHolding?
+    var plan: ParsedPlan?
+}
 
 struct ParseResult {
     var holdings: [String: ParsedHolding] = [:]
@@ -36,14 +50,18 @@ struct ParseResult {
     /// 计划页页眉锚点：进行中(N)+已暂停(M)。计划没有总金额可对账，
     /// 整只被拼接吞掉且其余字段干净时，靠它才知道少了（2026-12-25 鲁棒性）
     var expectedPlans: Int?
-    var isEmpty: Bool { holdings.isEmpty && plans.isEmpty }
+    var unmatched: [UnmatchedFund] = []
+    var isEmpty: Bool { holdings.isEmpty && plans.isEmpty && unmatched.isEmpty }
 }
 
 enum OCRKind { case holdings, plans }
 
 enum OCRParser {
-    static let companies = ["广发", "华安", "国泰", "南方", "摩根", "宝盈", "大成", "华夏",
-                            "易方达", "招商", "嘉实", "汇添富", "建信", "博时", "天弘", "万家", "华泰柏瑞"]
+    /// Vision customWords 基础词（基金名由 AppStore 按持仓动态注入，见 MediaOCR）
+    static let baseCustomWords = ["纳斯达克", "纳指", "QDII", "定投", "累计定投",
+                                  "买入金额", "已投", "买入待确认", "总金额",
+                                  "红利低波", "半导体", "日经", "黄金", "航空航天",
+                                  "每周", "每月", "每日"]
 
     // MARK: - 文本清洗与数字纠错（对齐 ocrClean / fixNumToken）
     static func clean(_ s: String) -> String {
@@ -176,51 +194,98 @@ enum OCRParser {
         return lines
     }
 
-    // MARK: - 基金行匹配（对齐 matchCompany / matchFundLine）
-    static func matchCompany(_ text: String) -> String? {
-        for c in companies where text.contains(c) { return c }
-        if regexMatch(text, "宝.纳斯达克") != nil { return "宝盈" }
-        if regexMatch(text, "华泰.瑞") != nil { return "华泰柏瑞" }
-        if regexMatch(text, "汇添.纳斯达克") != nil { return "汇添富" }
-        return nil
+    // MARK: - 基金行匹配（目录驱动，见 FundMatcher）
+    /// 不是基金名的行（页眉/标签/入口），不进匹配，免得污染未匹配名单
+    private static let nonFundLabels = [
+        "财富号", "恢复申购", "产品提醒", "总金额", "总资产", "待确认", "买入待确认",
+        "累计定投", "买入金额", "已投", "进行中", "已暂停", "定投管理", "买卖计划",
+        "我的持有", "持有收益", "昨日收益", "累计收益", "基金", "全部", "定投",
+        "付款方式", "下次扣款", "扣款日期", "交易记录", "收益明细",
+    ]
+
+    /// 一行左半区的文本（基金名通常在左，金额在右）
+    private static func leftText(_ line: Line, maxX: Double = 0.62) -> String {
+        clean(line.words.filter { $0.x0 < maxX }.map(\.text).joined())
     }
 
-    enum FundMatch { case code(String); case unknownClass(String) }
-
-    /// 折行基金名拼接：持仓页长名折两行（摩根纳斯达克100指数 / (QDII)C、
-    /// 广发纳斯达克100ETF / 联接(QDII)C），先把下一行左半区拼回本行再匹配。
-    /// 防误伤：本行须像基金名开头（有公司名或纳斯达克），下一行是财富号
-    /// 分隔行/定投角标/纯数值时不拼，不跨卡片。
-    static func normalizeFundName(_ lines: [Line], _ i: Int) -> String {
-        let cur = lines[i].text
-        guard i + 1 < lines.count else { return cur }
-        guard matchCompany(cur) != nil || cur.contains("纳斯达克") || cur.contains("纳指")
-        else { return cur }
-        let next = lines[i + 1]
-        if regexMatch(next.text, "财富号|恢复申购|产品提醒") != nil { return cur }
-        let left = clean(next.words.filter { $0.x0 < 0.40 }.map(\.text).joined())
-        if left.isEmpty || left == "定投" { return cur }
-        if regexMatch(left, "^[+\\-]?[\\d,.%]+$") != nil { return cur }
-        return cur + left
-    }
-
-    static func matchFundLine(_ lines: [Line], _ i: Int) -> FundMatch? {
-        let line = lines[i]
-        let next = i + 1 < lines.count ? lines[i + 1].text : ""
-        let name = normalizeFundName(lines, i)
-        guard let company = matchCompany(name) else { return nil }
-        guard name.contains("纳斯达克") || name.contains("纳指") else { return nil }
-        guard (name + next).contains("100") || (name + next).contains("QDII") else { return nil }
-        if regexMatch(line.text, "财富号|恢复申购|产品提醒") != nil { return nil }
-        // 份额类：允许 ) 与 A/C 之间夹一个误认字符（如 (QDII)JA）
-        let cls = regexGroups(name, "QDII\\)?[^A-Za-z0-9]?([AC])(?![A-Za-z])")?.first
-            ?? regexGroups(next, "QDII\\)?[^A-Za-z0-9]?([AC])(?![A-Za-z])")?.first
-        let cands = FundPool.all.filter { $0.name.hasPrefix(company) }
-        if let cls, let hit = cands.first(where: { $0.name == company + cls }) {
-            return .code(hit.code)
+    private static func looksLikeFundName(_ text: String) -> Bool {
+        guard text.count >= 6 else { return false }
+        guard text.contains(where: { $0.unicodeScalars.first.map {
+            (0x4E00...0x9FFF).contains(Int($0.value)) } ?? false }) else { return false }
+        if nonFundLabels.contains(where: {
+            text == $0 || ($0.count >= 3 && text.hasPrefix($0)) }) {
+            return false
         }
-        if cands.count == 1 { return .code(cands[0].code) }
-        return .unknownClass(company)
+        // 纯数字/百分比行不是基金名
+        if regexMatch(text, "^[+\\-]?[\\d,.%]+$") != nil { return false }
+        return true
+    }
+
+    /// 折行拼接 + 目录匹配：本行左半区与「本行+下一行左半区」两种拼法都试，
+    /// 取分高者（长名折两行：摩根纳斯达克100指数 / (QDII)C）。
+    /// 下一行是财富号分隔行/定投角标/纯数值时不拼，不跨卡片。
+    static func matchFundLine(_ lines: [Line], _ i: Int) -> FundMatchResult? {
+        let cur = leftText(lines[i])
+        guard looksLikeFundName(cur) else { return nil }
+        var variants = [cur]
+        if i + 1 < lines.count {
+            let next = lines[i + 1]
+            if regexMatch(next.text, "财富号|恢复申购|产品提醒") == nil {
+                let left = leftText(next, maxX: 0.40)
+                if !left.isEmpty, left != "定投",
+                   regexMatch(left, "^[+\\-]?[\\d,.%]+$") == nil {
+                    variants.append(cur + left)
+                }
+            }
+        }
+        var best: FundMatchResult?
+        for v in variants {
+            let r = FundMatcher.shared.match(v)
+            if best == nil || r.topScore > best!.topScore { best = r }
+            if r.isConfident { break }
+        }
+        return best
+    }
+
+    /// 定投周期文本：每日/每周X/每两周X/每月X号/每X天/每X个月。
+    /// 认不出返回 nil（确认页让用户选），绝不默认每日。
+    static func parseCycle(_ block: String) -> PlanCycle? {
+        let weekdayMap: [String: Int] = ["日": 1, "天": 1, "一": 2, "二": 3,
+                                         "三": 4, "四": 5, "五": 6, "六": 7]
+        if let g = regexGroups(block, "每(两|二|2)周[星期]?(.)")?.last,
+           let wd = weekdayMap[g] {
+            return PlanCycle(frequency: .weekly, interval: 2, weekday: wd)
+        }
+        if regexMatch(block, "每两周|每二周") != nil {
+            return PlanCycle(frequency: .weekly, interval: 2)
+        }
+        if let g = regexGroups(block, "每周[星期]?(.)")?.first,
+           let wd = weekdayMap[g] {
+            return PlanCycle(frequency: .weekly, interval: 1, weekday: wd)
+        }
+        if let g = regexGroups(block, "每(\\d+)周")?.first, let n = Int(g), n > 0 {
+            return PlanCycle(frequency: .weekly, interval: n)
+        }
+        if regexMatch(block, "每周|周定投") != nil {
+            return PlanCycle(frequency: .weekly, interval: 1)
+        }
+        if let g = regexGroups(block, "每月(\\d{1,2})[号日]")?.first,
+           let d = Int(g), (1...31).contains(d) {
+            return PlanCycle(frequency: .monthly, interval: 1, dayOfMonth: d)
+        }
+        if let g = regexGroups(block, "每(\\d+)个月")?.first, let n = Int(g), n > 0 {
+            return PlanCycle(frequency: .monthly, interval: n)
+        }
+        if regexMatch(block, "每月|月定投") != nil {
+            return PlanCycle(frequency: .monthly, interval: 1)
+        }
+        if let g = regexGroups(block, "每(\\d+)天")?.first, let n = Int(g), n > 0 {
+            return PlanCycle(frequency: .daily, interval: n)
+        }
+        if regexMatch(block, "每日|每天|日定投|每个交易日") != nil {
+            return PlanCycle(frequency: .daily, interval: 1)
+        }
+        return nil
     }
 
     struct LineNum {
@@ -254,27 +319,33 @@ enum OCRParser {
     static func parsePass(words: [OCRWord], kind: OCRKind) -> ParseResult {
         let lines = groupLines(words)
         var res = ParseResult()
-        struct Anchor { var code: String; var line: Int; var y: Double }
+        // 锚点：自信认领的代码行 + 没认准的行（候选/未匹配，保留原文）。
+        // 没认准绝不猜代码（旧排除法已删）：字段先挂在原文上，确认页点选后并入。
+        struct Anchor {
+            var code: String?          // nil = 没认准
+            var rawName: String
+            var candidates: [FundCandidate] = []
+            var line: Int
+            var y: Double
+        }
         var anchors: [Anchor] = []
-        var unknown: [(company: String, line: Int, y: Double)] = []
         for i in lines.indices {
             guard let m = matchFundLine(lines, i) else { continue }
+            // 同一行附近已锚定过（折行第二行重复命中）就跳过
+            if anchors.contains(where: { abs($0.y - lines[i].yc) < 0.03 }) { continue }
             switch m {
-            case .unknownClass(let company):
-                unknown.append((company, i, lines[i].yc))
-            case .code(let code):
-                if !anchors.contains(where: { $0.code == code && abs($0.y - lines[i].yc) < 0.03 }) {
-                    anchors.append(Anchor(code: code, line: i, y: lines[i].yc))
+            case .confident(let c):
+                if anchors.contains(where: { $0.code == c.code && abs($0.y - lines[i].yc) < 0.10 }) {
+                    continue
                 }
-            }
-        }
-        // 份额类行被截断时用排除法：同公司已认出一类，另一只即另一类
-        for u in unknown {
-            let cands = FundPool.all.filter { $0.name.hasPrefix(u.company) }
-            let used = Set(anchors.map(\.code))
-            let rest = cands.filter { !used.contains($0.code) }
-            if rest.count == 1, !anchors.contains(where: { abs($0.y - u.y) < 0.03 }) {
-                anchors.append(Anchor(code: rest[0].code, line: u.line, y: u.y))
+                anchors.append(Anchor(code: c.code, rawName: leftText(lines[i]),
+                                      line: i, y: lines[i].yc))
+            case .candidates(let cs), .unmatched(let cs):
+                // 分太低的普通文本行不收（标签已过滤，这里再挡一层）
+                guard (cs.first?.score ?? 0) >= 0.45 else { continue }
+                // 候选里已有自信认领的同代码且就在附近：多半是同一只的折行残影
+                anchors.append(Anchor(code: nil, rawName: leftText(lines[i]),
+                                      candidates: cs, line: i, y: lines[i].yc))
             }
         }
         anchors.sort { $0.line < $1.line }
@@ -292,7 +363,12 @@ enum OCRParser {
                     h.profit = field(first.v, first.c, bbox: first.bbox)
                     h.amount = nil
                 }
-                res.holdings[a.code] = h
+                if let code = a.code {
+                    res.holdings[code] = h
+                } else if h.amount != nil || h.profit != nil {
+                    res.unmatched.append(UnmatchedFund(
+                        rawName: a.rawName, candidates: a.candidates, holding: h))
+                }
             }
             for line in lines {
                 if res.pending == nil,
@@ -355,10 +431,23 @@ enum OCRParser {
                 }
                 let planText = regexGroups(block, "买[入人闪信和]金[额寅]([\\d,]+\\.\\d{2})")?.first
                     ?? regexGroups(block, "每日定投转入([\\d,]+\\.\\d{2})")?.first
+                    ?? regexGroups(block, "[每定][期投]金[额寅]([\\d,]+\\.\\d{2})")?.first
+                    ?? regexGroups(block, "转入金[额寅]([\\d,]+\\.\\d{2})")?.first
                 if let g = planText, let v = Double(g.replacingOccurrences(of: ",", with: "")) {
-                    p.plan = field(v, lineConf(["买入金额", "每日定投"]))
+                    p.plan = field(v, lineConf(["买入金额", "每日定投", "定投金额"]))
                 }
-                res.plans[a.code] = p
+                p.cycle = parseCycle(block)
+                if block.contains("已暂停") || block.contains("暂停中") {
+                    p.state = "paused"
+                } else if p.plan != nil {
+                    p.state = "active"
+                }
+                if let code = a.code {
+                    res.plans[code] = p
+                } else if p.plan != nil || p.periods != nil || p.cum != nil {
+                    res.unmatched.append(UnmatchedFund(
+                        rawName: a.rawName, candidates: a.candidates, plan: p))
+                }
             }
             // 页眉计数锚点：进行中(8) 已暂停(1) → 应有 9 只计划
             for line in lines {
@@ -434,15 +523,53 @@ enum OCRParser {
                     profit: vote(results.map { $0.holdings[code]?.profit }))
                 if h.amount != nil || h.profit != nil { out.holdings[code] = h }
             } else {
-                let pl = ParsedPlan(
+                var pl = ParsedPlan(
                     plan: vote(results.map { $0.plans[code]?.plan }),
                     periods: vote(results.map { $0.plans[code]?.periods }),
                     cum: vote(results.map { $0.plans[code]?.cum }))
+                pl.cycle = results.compactMap { $0.plans[code]?.cycle }.first
+                pl.state = results.compactMap { $0.plans[code]?.state }.first
                 if pl.plan != nil || pl.periods != nil || pl.cum != nil {
                     out.plans[code] = pl
                 }
             }
         }
+        // 未匹配行跨路合并：同原文投票字段；若某一路已自信认出候选第一名
+        // 且该代码已进结果，这条原文多半是同一只的残影，丢弃防重复点选
+        var unmatchedByRaw: [String: [UnmatchedFund]] = [:]
+        for r in results {
+            for u in r.unmatched { unmatchedByRaw[u.rawName, default: []].append(u) }
+        }
+        for (raw, group) in unmatchedByRaw {
+            // 只丢「原文与已认领基金名完全一致」的残影；A/C 候选第一名
+            // 已认领不代表这行就是它（可能是另一份额类），不能丢
+            if let first = group.first?.candidates.first,
+               FundMatcher.normalize(raw) == FundMatcher.normalize(first.name),
+               out.holdings[first.code] != nil || out.plans[first.code] != nil {
+                continue
+            }
+            var merged = UnmatchedFund(rawName: raw,
+                                       candidates: group.first?.candidates ?? [])
+            if kind == .holdings {
+                merged.holding = ParsedHolding(
+                    amount: vote(group.map { $0.holding?.amount }),
+                    profit: vote(group.map { $0.holding?.profit }))
+                if merged.holding?.amount == nil && merged.holding?.profit == nil {
+                    continue
+                }
+            } else {
+                var pl = ParsedPlan(
+                    plan: vote(group.map { $0.plan?.plan }),
+                    periods: vote(group.map { $0.plan?.periods }),
+                    cum: vote(group.map { $0.plan?.cum }))
+                pl.cycle = group.compactMap { $0.plan?.cycle }.first
+                pl.state = group.compactMap { $0.plan?.state }.first
+                merged.plan = pl
+                if pl.plan == nil && pl.periods == nil && pl.cum == nil { continue }
+            }
+            out.unmatched.append(merged)
+        }
+        out.unmatched.sort { $0.rawName < $1.rawName }
         out.pending = vote(results.map(\.pending))
         out.total = vote(results.map(\.total))
         // 计数锚点取众数：单路把已暂停(1)读成(0)不污染
@@ -490,9 +617,13 @@ enum OCRParser {
                     if periods > 0, cents % periods == 0, (cents / periods) % 100 == 0 {
                         let q = Double(cents / periods) / 100
                         if q >= 1, q <= 100000 {
+                            // 累计÷期数只是推断（改过金额就错）：标注待确认，
+                            // 不再静默当真值
                             p.plan = ParsedField(
                                 value: q,
                                 confidence: min(per.confidence, cum.confidence),
+                                flag: "warn",
+                                why: "买入金额没看清，按累计÷期数推断，请核对",
                                 inferred: true)
                         }
                     }
