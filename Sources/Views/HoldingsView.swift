@@ -78,7 +78,7 @@ struct HoldingsView: View {
                                           spacing: 6) {
                                     ForEach(Array(rows.enumerated()), id: \.element.h.code) { i, r in
                                         Button {
-                                            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+                                            withAnimation(.easeOut(duration: 0.18)) {
                                                 selectedCode = selectedCode == r.h.code ? nil : r.h.code
                                             }
                                         } label: {
@@ -115,15 +115,15 @@ struct HoldingsView: View {
             let isSel = selectedCode == r.h.code
             SectorMark(angle: .value("金额", r.amount),
                        innerRadius: .ratio(0.62),
-                       outerRadius: .ratio(isSel ? 1.0 : 0.92),
+                       outerRadius: .ratio(0.96),
                        angularInset: 1.5)
                 .foregroundStyle(colors[i % colors.count]
-                    .opacity(selectedCode == nil || isSel ? 1 : 0.30))
+                    .opacity(selectedCode == nil || isSel ? 1 : 0.45))
                 .cornerRadius(4)
         }
         .frame(height: 240)
         .chartLegend(.hidden)
-        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: selectedCode)
+        .animation(.easeOut(duration: 0.18), value: selectedCode)
         .overlay {
             VStack(spacing: 2) {
                 if let sel = selected {
@@ -179,7 +179,7 @@ struct HoldingsView: View {
         let dist = sqrt(dx * dx + dy * dy)
         let outer = min(size.width, size.height) / 2
         guard dist > outer * 0.55, dist < outer * 1.05, store.totalAmount > 0 else {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+            withAnimation(.easeOut(duration: 0.18)) {
                 selectedCode = nil
             }
             return
@@ -190,7 +190,7 @@ struct HoldingsView: View {
         for r in rows {
             acc += r.amount / store.totalAmount
             if frac <= acc {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+                withAnimation(.easeOut(duration: 0.18)) {
                     selectedCode = selectedCode == r.h.code ? nil : r.h.code
                 }
                 return

@@ -291,7 +291,7 @@ struct HomeView: View {
         GlassCard {
             HStack(spacing: 18) {
                 FearGreedGauge(score: fg.score, intl: store.user.upDownIntl, dark: theme.isDark, ink: theme.text)
-                    .frame(width: 130, height: 78)
+                    .frame(width: 130, height: 94)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("恐贪指数").font(.headline)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -326,6 +326,7 @@ struct FearGreedGauge: View {
     var dark: Bool
     var ink: Color
     var body: some View {
+        VStack(spacing: 0) {
         Canvas { ctx, size in
             var cols: [Color] = dark
                 ? [Color(red: 0.50, green: 0.72, blue: 0.59), Color(red: 0.66, green: 0.78, blue: 0.61),
@@ -357,6 +358,14 @@ struct FearGreedGauge: View {
             ctx.fill(Path(ellipseIn: CGRect(x: cx - 4.5, y: cy - 4.5, width: 9, height: 9)),
                      with: .color(ink))
         }
+        HStack {
+            Text("恐").font(.caption.weight(.semibold))
+            Spacer()
+            Text("贪").font(.caption.weight(.semibold))
+        }
+        .foregroundStyle(ink.opacity(0.75))
+        .padding(.horizontal, 2)
+        }
     }
 }
 
@@ -378,7 +387,7 @@ struct FearGreedDetailView: View {
                     HStack(spacing: 18) {
                         FearGreedGauge(score: fg.score, intl: store.user.upDownIntl,
                                        dark: theme.isDark, ink: theme.text)
-                            .frame(width: 130, height: 78)
+                            .frame(width: 130, height: 94)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(Int(fg.score.rounded()))")
                                 .font(theme.displayFont(size: 36)).monospacedDigit()
