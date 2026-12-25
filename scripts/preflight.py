@@ -78,7 +78,10 @@ chk(".scrollIndicators(.visible" not in src and ".scrollIndicators(.automatic" n
 # 先拼长图后识别为主路，认不全才补认关键帧；尾部控制中心帧须丢弃
 for sym in ["VNTranslationalImageRegistrationRequest", "selectKeyframes",
             "stitchSegments", "sliceLongImage", "laplacianVariance",
-            "extractProbes", "dropTailScene", "needsFallback", "补认关键帧"]:
+            "extractProbes", "dropTailScene", "补认关键帧",
+            # 鲁棒性分级兜底: 硬不全/无锚点分开, 计划计数锚点, 增强/加密/错位/放大路
+            "incomplete", "unanchored", "expectedPlans", "进行中",
+            "增强补认", "加密补认", "错位补认", "放大补认"]:
     chk(sym in src, f"视频拼接管线缺 {sym}")
 chk("stitchLongImage" not in src, "旧单段拼接 stitchLongImage 须已移除")
 chk("seconds / 0.7" not in src, "视频抽帧仍是旧 0.7 秒稀疏间隔")
@@ -88,6 +91,27 @@ for sym in ["normalizeFundName", "boundingBox(for:", '"（"', '"）"']:
 # dsh-my-funds(MIT) 容错表移植 P0
 for sym in ["repairSigns", '"．"', '"％"', "\\u{2212}", "n.v / 100"]:
     chk(sym in src, f"dsh容错表缺 {sym}")
+# 第五阶段（2026-12-25 六项）：键盘完成/点空白收、昨日收益+收益日历、费率表头、
+# 饼图点选动画、补录投票合并清提示、warn 不算没看清
+for sym in ["pendingFocused", "昨日收益", "ProfitCalendarView", "收益日历",
+            "管理 托管 销售", "feeNum", "selectedCode", "pickSlice",
+            "已补充完成", "supplementNote", "nav_history", "dailyProfits"]:
+    chk(sym in src, f"第五阶段缺 {sym}")
+chk('h?.amount?.flag != ""' not in src and 'p?.plan?.flag != ""' not in src,
+    "warn 不许再当没看清（holdIssue/planIssue 只认缺失或 bad）")
+chk(any(len(f.get("nav_history", [])) >= 40 for f in limits.get("funds", {}).values()),
+    "包内 limits.json 缺历史净值 nav_history")
+# 识别六视频验证修复：补认查 warn+合计、total 只认页眉路、拼接裁吸顶 20%/阈值 0.04
+for sym in ["abs(sum - total.value)", "hasHeader", "top.votes == 1", "lineConf"]:
+    chk(sym in src, f"识别修复缺 {sym}")
+chk("0.20)" in src and "bestErr > 0.04" in src, "拼接须裁吸顶 20% + 误差阈值 0.04")
+
+# ImportView 不许重复定义（2026-12-25 曾被编辑拼成双份, 未构建未发现）
+_imp = (root/"Sources/Views/ImportView.swift").read_text()
+chk(_imp.count("private func handlePicked") == 1 and _imp.count("struct ImportView") == 1,
+    "ImportView 重复定义（handlePicked/struct 应各一份）")
+chk("expectedCodes" in src, "跨步锚点 expectedCodes 缺失")
+
 if errs:
     print("PREFLIGHT FAIL"); [print("-",e) for e in errs]; sys.exit(1)
 print("preflight ok")
