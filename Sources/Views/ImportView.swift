@@ -558,6 +558,7 @@ struct ImportView: View {
     @ViewBuilder
     private func calCard(_ code: String, isNew: Bool) -> some View {
         let h = holdingsResult.holdings[code]
+        let p = plansResult.plans[code]
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text(FundMatcher.shared.name(of: code) ?? store.fund(code).name)
