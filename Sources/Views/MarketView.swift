@@ -43,7 +43,7 @@ struct MarketView: View {
                                     Text(f.name)
                                     statusTag(f)
                                 }
-                                Text("年费率 \(String(format: "%.2f", f.annualFee))%")
+                                Text("年费率 \(feeNum(f.annualFee))%")
                                     .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
                             }
                             Spacer()
@@ -59,6 +59,17 @@ struct MarketView: View {
             GlassCard {
                 DisclosureGroup(isExpanded: $feesExpanded) {
                     VStack(spacing: 4) {
+                        // 表头（用户 2026-12-25 定）：管理 托管 销售 / 年费率 / 申购费，
+                        // 无加号，数字一位小数去末零（0.5 0.1 0），A 类销售为 0 也写
+                        HStack(spacing: 8) {
+                            Text("基金")
+                            Spacer()
+                            Text("管理 托管 销售")
+                            Text("年费率").frame(width: 58, alignment: .trailing)
+                            Text("申购费").frame(width: 52, alignment: .trailing)
+                        }
+                        .font(.caption).foregroundStyle(theme.muted)
+                        .padding(.bottom, 2)
                         ForEach(store.allFundsByFee) { f in
                             HStack(spacing: 8) {
                                 Text(f.name)
@@ -68,17 +79,17 @@ struct MarketView: View {
                                 Spacer()
                                 Text(feeBreakdown(f)).font(.caption)
                                     .foregroundStyle(theme.muted).monospacedDigit()
-                                Text("\(String(format: "%.2f", f.annualFee))%")
+                                Text("\(feeNum(f.annualFee))%")
                                     .font(.subheadline.weight(.semibold)).monospacedDigit()
                                     .frame(width: 58, alignment: .trailing)
-                                Text(f.buy > 0 ? "\(String(format: "%.2f", f.buy))%" : "0")
+                                Text(f.buy > 0 ? "\(feeNum(f.buy))%" : "0")
                                     .font(.caption).foregroundStyle(theme.muted)
-                                    .monospacedDigit().frame(width: 44, alignment: .trailing)
+                                    .monospacedDigit().frame(width: 52, alignment: .trailing)
                             }
                             .padding(.vertical, 5)
                             .opacity(f.status == "open" ? 1 : 0.55)
                         }
-                        Text("费率构成：管理+托管+销售服务；申购费为 1 折后（C 类 0），以支付宝显示为准。")
+                        Text("申购费为 1 折后（C 类 0），以支付宝显示为准。")
                             .font(.caption).foregroundStyle(theme.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 6)
@@ -91,10 +102,16 @@ struct MarketView: View {
         }
     }
 
-    private func feeBreakdown(_ f: Fund) -> String {
-        var s = String(format: "%.2f+%.2f", f.mgmt, f.cust)
-        if let sales = f.sales { s += String(format: "+%.2f", sales) }
+    /// 费率数字：一位小数去末零（0.50→0.5、0.15→0.15、0→0、0.60%→0.6%）
+    private func feeNum(_ v: Double) -> String {
+        if v == 0 { return "0" }
+        var s = String(format: "%.2f", v)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
         return s
+    }
+    private func feeBreakdown(_ f: Fund) -> String {
+        "\(feeNum(f.mgmt)) \(feeNum(f.cust)) \(feeNum(f.sales ?? 0))"
     }
 
     @ViewBuilder

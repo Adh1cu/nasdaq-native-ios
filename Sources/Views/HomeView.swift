@@ -7,6 +7,8 @@ struct HomeView: View {
     @State private var showImport = false
     @State private var showFearGreed = false
     @State private var pendingText = ""
+    @State private var showCalendar = false
+    @FocusState private var pendingFocused: Bool
 
     var body: some View {
         let pal = palette(store, theme)
@@ -39,11 +41,20 @@ struct HomeView: View {
                     Text(err).font(.caption).foregroundStyle(theme.red)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            // 点空白收键盘：聚焦时透明层接管点击，先收键盘再操作页面
+            .overlay {
+                if pendingFocused {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { commitPending(); pendingFocused = false }
+                }
+            }
             .navigationTitle("主页")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsGearButton() } }
             .sheet(isPresented: $showImport) {
                 NavigationStack { ImportView(mode: .full) }
             }
+            .sheet(isPresented: $showCalendar) { ProfitCalendarView() }
             .sheet(isPresented: $showFearGreed) {
                 if let fg = store.limits?.fearGreed {
                     FearGreedDetailView(fg: fg)
@@ -69,6 +80,31 @@ struct HomeView: View {
                         Text(note).font(.caption).foregroundStyle(theme.muted)
                     }
                 }
+                if !store.user.holdings.isEmpty {
+                    Button { showCalendar = true } label: {
+                        HStack(spacing: 8) {
+                            Text("昨日收益").foregroundStyle(theme.muted)
+                            if let y = store.yesterdayProfit {
+                                Text(Fmt.smoney(y.total))
+                                    .font(.headline).monospacedDigit()
+                                    .foregroundStyle(pal.trend(y.total))
+                                Text(String(y.date.suffix(5)))
+                                    .font(.caption).foregroundStyle(theme.muted)
+                                    .monospacedDigit()
+                            } else {
+                                Text("更新中").foregroundStyle(theme.muted)
+                            }
+                            Spacer()
+                            Text("收益日历").font(.subheadline)
+                                .foregroundStyle(theme.accent)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(theme.muted)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 ThemeDivider().padding(.vertical, 4)
                 HStack {
                     Text("买入待确认").foregroundStyle(theme.muted)
@@ -78,8 +114,18 @@ struct HomeView: View {
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 110).monospacedDigit()
-                        .onSubmit(commitPending)
+                        .focused($pendingFocused)
+                        .onSubmit { commitPending(); pendingFocused = false }
                         .onChange(of: pendingText) { _, _ in commitPending() }
+                        .toolbar {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Spacer()
+                                Button("完成") {
+                                    commitPending()
+                                    pendingFocused = false
+                                }
+                            }
+                        }
                 }
                 .font(.body)
             }

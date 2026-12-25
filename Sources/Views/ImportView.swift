@@ -33,6 +33,7 @@ struct ImportView: View {
     @State private var showPicker = false
     @State private var pickerKind: OCRKind = .holdings
     @State private var pickerVideo = true   // 当前选择器只收视频还是只收截图
+    @State private var supplementNote: String?   // 补录后提示（已补充完成/还差几只）
 
     var body: some View {
         PageScroll {
@@ -250,14 +251,17 @@ struct ImportView: View {
             }
     }
 
+    // 没看清 = 字段缺失或判坏（bad）；warn（单路命中/置信低/多路不一致）值还在，
+    // 只在卡片上标请核对，不进补截名单——否则完整视频也会报一堆没看清，
+    // 补截回来还是单路 warn，提示永远清不掉（2026-12-25 真机实测）
     private func holdIssue(_ code: String) -> Bool {
         let h = holdingsResult.holdings[code]
-        return h?.amount == nil || h?.amount?.flag != ""
-            || h?.profit == nil || h?.profit?.flag != ""
+        return h?.amount == nil || h?.amount?.flag == "bad"
+            || h?.profit == nil || h?.profit?.flag == "bad"
     }
     private func planIssue(_ code: String) -> Bool {
         let p = plansResult.plans[code]
-        return p?.plan == nil || p?.plan?.flag != ""
+        return p?.plan == nil || p?.plan?.flag == "bad"
     }
 
     private var confirmStep: some View {
@@ -274,6 +278,14 @@ struct ImportView: View {
             Text(codes.isEmpty ? "没识别到，重新导入。"
                  : "识别到 \(codes.count) 只。没看清的在下面统一补。")
                 .foregroundStyle(theme.muted)
+            if let supplementNote {
+                Label(supplementNote, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(theme.greenBg, in: RoundedRectangle(cornerRadius: 16))
+            }
             if totalOff || !holdMissing.isEmpty {
                 supplementCard(
                     title: "持仓没看清",
@@ -297,6 +309,7 @@ struct ImportView: View {
             HStack(spacing: 12) {
                 Button("重新导入") {
                     holdingsResult = ParseResult(); plansResult = ParseResult()
+                    supplementNote = nil
                     step = .choose
                 }
                 .buttonStyle(.bordered)
@@ -461,6 +474,14 @@ struct ImportView: View {
         }
     }
 
+    /// 跨步锚点：计划步用持仓已认代码、补录用确认页全部代码，
+    /// 识别内部据此判断有没有吞整只并自动补认
+    private func expectedCodes(for kind: OCRKind) -> Set<String> {
+        if supplementKind != nil { return Set(confirmCodes) }
+        return kind == .plans ? Set(holdingsResult.holdings.keys)
+                              : Set(plansResult.plans.keys)
+    }
+
     private func handlePicked(_ items: [PhotosPickerItem], kind: OCRKind) async {
         busyText = "识别中…"
         defer { busyText = nil }
@@ -470,7 +491,8 @@ struct ImportView: View {
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }),
                let movie = try? await item.loadTransferable(type: MovieFile.self) {
                 let videoOutcome = await MediaOCR.recognizeVideo(
-                    url: movie.url, kind: kind) { text in
+                    url: movie.url, kind: kind,
+                    expectedCodes: expectedCodes(for: kind)) { text in
                         Task { @MainActor in busyText = text }
                     }
                 outcome = mergeOutcomes(outcome, videoOutcome)
@@ -481,7 +503,8 @@ struct ImportView: View {
         }
         if !images.isEmpty {
             let imageOutcome = await MediaOCR.recognizeImages(
-                images, kind: kind) { text in
+                images, kind: kind,
+                expectedCodes: expectedCodes(for: kind)) { text in
                     Task { @MainActor in busyText = text }
                 }
             outcome = mergeOutcomes(outcome, imageOutcome)
@@ -502,22 +525,30 @@ struct ImportView: View {
     private func applyOutcome(_ outcome: MediaOCR.Outcome, kind: OCRKind) {
         if let supKind = supplementKind {
             supplementKind = nil
+            // 补录走投票合并：与原结果一致的字段票数变 2，单路 warn 自动清除；
+            // 原来缺失、补录才有的字段单候选不标 warn。补齐后提示自动消失。
+            let codesBefore = confirmCodes
+            let missingBefore = codesBefore.filter {
+                supKind == .holdings ? holdIssue($0) : planIssue($0)
+            }
             if supKind == .holdings {
-                for (code, got) in outcome.holdings.holdings {
-                    var cur = holdingsResult.holdings[code] ?? ParsedHolding()
-                    if let amount = got.amount { cur.amount = amount }
-                    if let profit = got.profit { cur.profit = profit }
-                    holdingsResult.holdings[code] = cur
-                }
-                if holdingsResult.total == nil { holdingsResult.total = outcome.holdings.total }
+                holdingsResult = OCRParser.merge([holdingsResult, outcome.holdings],
+                                                 kind: .holdings)
             } else {
-                for (code, got) in outcome.plans.plans {
-                    var cur = plansResult.plans[code] ?? ParsedPlan()
-                    if let plan = got.plan { cur.plan = plan }
-                    if let periods = got.periods { cur.periods = periods }
-                    if let cum = got.cum { cur.cum = cum }
-                    plansResult.plans[code] = cur
-                }
+                plansResult = OCRParser.merge([plansResult, outcome.plans],
+                                              kind: .plans)
+            }
+            let missingAfter = confirmCodes.filter {
+                supKind == .holdings ? holdIssue($0) : planIssue($0)
+            }
+            let kindName = supKind == .holdings ? "持仓" : "计划"
+            if missingAfter.isEmpty && !missingBefore.isEmpty {
+                supplementNote = "\(kindName)已补充完成，\(confirmCodes.count) 只都齐了。"
+            } else if missingAfter.count < missingBefore.count {
+                supplementNote = "\(kindName)已补充 \(missingBefore.count - missingAfter.count) 只，"
+                    + "还差 \(missingAfter.map { store.fund($0).name }.joined(separator: "、"))。"
+            } else {
+                supplementNote = nil
             }
             step = .confirm
             return
@@ -597,6 +628,8 @@ struct ImportView: View {
             if let nav = store.fund(code).nav, nav > 0, h.amount > 0 {
                 h.shares = h.amount / nav
             }
+            h.firstSeenAt = store.user.holdings.first { $0.code == code }?.firstSeenAt
+                ?? String(ISO8601DateFormatter().string(from: Date()).prefix(10))
             h.plan = plansResult.plans[code]?.plan?.value ?? 0
             h.periods = plansResult.plans[code]?.periods.map { Int($0.value) }
             h.cum = plansResult.plans[code]?.cum?.value
@@ -624,6 +657,7 @@ struct ImportView: View {
         for code in joinedNew {
             guard let got = holdingsResult.holdings[code], let amount = got.amount else { continue }
             var h = Holding(code: code)
+            h.firstSeenAt = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
             h.amount = amount.value
             h.profit = got.profit?.value ?? 0
             h.cost = h.amount - h.profit
