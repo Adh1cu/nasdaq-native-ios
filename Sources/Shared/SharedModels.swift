@@ -25,8 +25,10 @@ enum SharedStore {
 
 /// 小组件要看的数：今日实际/计划投入、总金额、收益。App 每次存数据时刷新。
 struct WidgetSnapshot: Codable {
-    var actualPerDay: Double
-    var plannedPerDay: Double
+    var actualPerDay: Double    // 今日应扣（旧字段名保留，兼容已存快照解码）
+    var plannedPerDay: Double   // 折算日均
+    var perPeriodTotal: Double? // 每期合计，新字段可选，旧快照没有也能解
+    var unknownCycleCount: Int?
     var limitGap: Double
     var totalAmount: Double
     var totalProfit: Double
