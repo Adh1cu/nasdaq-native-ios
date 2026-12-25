@@ -87,7 +87,7 @@ struct TodayWidgetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("今日投入 \(dailyText(s.actualPerDay))/日")
                         .font(.headline).monospacedDigit()
-                    Text("计划 \(dailyText(s.plannedPerDay)) · 因限额未投 \(dailyText(s.limitGap))")
+                    Text("折算日均 \(dailyText(s.plannedPerDay)) · 因限额未投 \(dailyText(s.limitGap))")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             case .systemMedium:
@@ -101,7 +101,7 @@ struct TodayWidgetView: View {
                     Text(dailyText(s.actualPerDay) + "/日")
                         .font(.system(size: 34, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text("计划 \(dailyText(s.plannedPerDay)) · 因限额未投 \(dailyText(s.limitGap)) · 收益 \(signedMoneyText(s.totalProfit))")
+                    Text("折算日均 \(dailyText(s.plannedPerDay)) · 因限额未投 \(dailyText(s.limitGap)) · 收益 \(signedMoneyText(s.totalProfit))")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -111,7 +111,7 @@ struct TodayWidgetView: View {
                     Text(dailyText(s.actualPerDay) + "/日")
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text("计划 \(dailyText(s.plannedPerDay))")
+                    Text("折算日均 \(dailyText(s.plannedPerDay))")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     if s.limitGap > 0 {
                         Text("因限额未投 \(dailyText(s.limitGap))")
