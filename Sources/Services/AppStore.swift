@@ -21,7 +21,7 @@ final class AppStore: ObservableObject {
         var remoteOK = false
         if let data = try? await URLSession.shared.data(from: remoteURL).0,
            let decoded = decode(data) {
-            limits = decoded
+            limits = mergedWithBundled(decoded)
             remoteOK = true
             try? data.write(to: cacheURL)
         } else if let data = try? Data(contentsOf: cacheURL), let decoded = decode(data) {
@@ -50,7 +50,7 @@ final class AppStore: ObservableObject {
         loadUser()
         if let data = try? await URLSession.shared.data(from: remoteURL).0,
            let decoded = decode(data) {
-            limits = decoded
+            limits = mergedWithBundled(decoded)
             try? data.write(to: cacheURL)
             await loadStaticShards()
             confirmPendingTrades()
@@ -186,6 +186,26 @@ final class AppStore: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    /// 线上旧脚本产物可能缺 history/components/nav_history：缺项用包内副本补，
+    /// 避免“更新中”永久显示；线上有的字段仍以线上为准。
+    private func mergedWithBundled(_ remote: LimitsData) -> LimitsData {
+        guard let url = Bundle.main.url(forResource: "limits", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let bundled = decode(data) else { return remote }
+        var out = remote
+        if (out.fearGreed?.history?.count ?? 0) < 2 {
+            out.fearGreed?.history = bundled.fearGreed?.history
+        }
+        if (out.fearGreed?.components?.isEmpty ?? true) {
+            out.fearGreed?.components = bundled.fearGreed?.components
+        }
+        for (code, bf) in bundled.funds where (out.funds[code]?.navHistory?.count ?? 0) < 2 {
+            if out.funds[code] != nil {
+                out.funds[code]?.navHistory = bf.navHistory
+            }
+        }
+        return out
+    }
     private func decode(_ data: Data) -> LimitsData? {
         guard var d = try? JSONDecoder().decode(LimitsData.self, from: data) else { return nil }
         for (code, _) in d.funds { d.funds[code]?.code = code }
