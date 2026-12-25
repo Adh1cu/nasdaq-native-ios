@@ -22,9 +22,24 @@ struct FundInfo: Codable, Identifiable {
     var raw: String?
     var nav: Double?
     var navDate: String?
+    var navHistory: [NavPoint]?   // 历史净值 [[日期, 净值]...]，旧数据没有
+    struct NavPoint: Codable, Identifiable {
+        var id: String { date }
+        var date: String; var nav: Double
+        init(from decoder: Decoder) throws {
+            var c = try decoder.unkeyedContainer()
+            date = try c.decode(String.self)
+            nav = try c.decode(Double.self)
+        }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.unkeyedContainer()
+            try c.encode(date); try c.encode(nav)
+        }
+    }
     enum CodingKeys: String, CodingKey {
         case name, status, limit, raw, nav
         case navDate = "nav_date"
+        case navHistory = "nav_history"
     }
 }
 
@@ -157,6 +172,7 @@ struct Fund: Identifiable {
     var status: String; var limit: Double?
     var alipayLimit: Double?
     var nav: Double?; var navDate: String?
+    var navHistory: [FundInfo.NavPoint]?
     var annualFee: Double { ((mgmt + cust + (sales ?? 0)) * 100).rounded() / 100 }
     /// 支付宝实际限额覆盖（天天暂停但支付宝仍小额扣款）
     var alipayCap: Double? {
@@ -187,7 +203,8 @@ struct Holding: Codable, Identifiable {
     var periods: Int?
     var cum: Double?
     var note: String = ""
-    enum CodingKeys: String, CodingKey { case code, amount, profit, cost, shares, plan, periods, cum, note }
+    var firstSeenAt: String?   // 首次导入日期（算投了多久），旧数据没有
+    enum CodingKeys: String, CodingKey { case code, amount, profit, cost, shares, plan, periods, cum, note, firstSeenAt }
     init(code: String) { self.code = code }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -200,6 +217,7 @@ struct Holding: Codable, Identifiable {
         periods = try c.decodeIfPresent(Int.self, forKey: .periods)
         cum = try c.decodeIfPresent(Double.self, forKey: .cum)
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        firstSeenAt = try c.decodeIfPresent(String.self, forKey: .firstSeenAt)
     }
 }
 
